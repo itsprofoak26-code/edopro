@@ -148,6 +148,12 @@ void Game::Initialize() {
 	RefreshAiDecks();
 	if(!discord.Initialize())
 		gGameConfig->discordIntegration = false;
+	else if(!gGameConfig->teamplayDiscordRestored) {
+		// Team play: undo the "off" saved by earlier builds that had no Discord support (once only,
+		// so a player who later switches it off in Settings keeps it off)
+		gGameConfig->discordIntegration = true;
+		gGameConfig->teamplayDiscordRestored = true;
+	}
 	if(gGameConfig->discordIntegration)
 		discord.UpdatePresence(DiscordWrapper::INITIALIZE);
 	PopulateResourcesDirectories();
