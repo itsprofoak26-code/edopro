@@ -39,7 +39,12 @@ local ygopro_config=function(static_core)
 		defines { "DEFAULT_COVER_URL=" .. _OPTIONS["covers"] }
 	end
 	if _OPTIONS["discord"] and not os.istarget("ios") then
-		defines { "DISCORD_APP_ID=" .. _OPTIONS["discord"] }
+		-- The app ID is used as a string: quote it here so callers can pass the plain number
+		local app_id = _OPTIONS["discord"]
+		if app_id:sub(1, 1) ~= '"' then
+			app_id = '"' .. app_id .. '"'
+		end
+		defines { "DISCORD_APP_ID=" .. app_id }
 	end
 	if _OPTIONS["update-url"] then
 		-- Quote the URL here, so callers do not have to escape quotes through their shell
