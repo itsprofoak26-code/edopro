@@ -17,6 +17,8 @@ GenericDuel::GenericDuel(int team1, int team2, bool relay, int best_of) :
 	seeking_rematch = false;
 }
 GenericDuel::~GenericDuel() {
+	if(team_takeover_timer)
+		event_free(team_takeover_timer);
 }
 
 void GenericDuel::ResendToAll() {
@@ -605,10 +607,17 @@ void GenericDuel::TPResult(DuelPlayer* dp, uint8_t tp) {
 	team_piles_dirty = false;
 	team_last_prompt_team = -1;
 	team_retries = 0;
+	team_cur_owner[0] = team_cur_owner[1] = -1;
+	team_link_owner.clear();
+	team_active_link = 0;
+	team_prompt_recipients.clear();
+	team_turn_player = 0;
 	if(host_info.no_shuffle_deck)
 		opt |= ((uint64_t)DUEL_PSEUDO_SHUFFLE);
 	OCG_Player team = { host_info.start_lp, host_info.start_hand, host_info.draw_count };
-	pduel = mainGame->SetupDuel({ { seed[0], seed[1], seed[2], seed[3] }, opt, team, team });
+	team_recipe_opts = { { seed[0], seed[1], seed[2], seed[3] }, opt, team, team };
+	team_recipe_cards.clear();
+	pduel = mainGame->SetupDuel(team_recipe_opts);
 	if(!host_info.no_shuffle_deck) {
 		auto rnd = Utils::GetRandomNumberGenerator();
 		IteratePlayers([&rnd](duelist& dueler) {
@@ -652,7 +661,7 @@ void GenericDuel::TPResult(DuelPlayer* dp, uint8_t tp) {
 	OCG_NewCardInfo card_info = { 0, 0, 0, 0, 0, 0, POS_FACEDOWN_DEFENSE };
 	for(auto it = extracards.crbegin(), end = extracards.crend(); it != end; ++it) {
 		card_info.code = *it;
-		pduel->DuelNewCard(&card_info);
+		TeamNewCard(card_info);
 	}
 	for(size_t j = 0; j < players.home.size(); j++) {
 		auto& dueler = players.home[j];
@@ -661,14 +670,14 @@ void GenericDuel::TPResult(DuelPlayer* dp, uint8_t tp) {
 		last_replay.Write<uint32_t>(static_cast<uint32_t>(dueler.pdeck.main.size()), false);
 		for(int32_t i = (int32_t)dueler.pdeck.main.size() - 1; i >= 0; --i) {
 			card_info.code = dueler.pdeck.main[i]->code;
-			pduel->DuelNewCard(&card_info);
+			TeamNewCard(card_info);
 			last_replay.Write<uint32_t>(dueler.pdeck.main[i]->code, false);
 		}
 		card_info.loc = LOCATION_EXTRA;
 		last_replay.Write<uint32_t>(static_cast<uint32_t>(dueler.pdeck.extra.size()), false);
 		for(int32_t i = (int32_t)dueler.pdeck.extra.size() - 1; i >= 0; --i) {
 			card_info.code = dueler.pdeck.extra[i]->code;
-			pduel->DuelNewCard(&card_info);
+			TeamNewCard(card_info);
 			last_replay.Write<uint32_t>(dueler.pdeck.extra[i]->code, false);
 		}
 	}
@@ -686,14 +695,14 @@ void GenericDuel::TPResult(DuelPlayer* dp, uint8_t tp) {
 		last_replay.Write<uint32_t>(static_cast<uint32_t>(dueler.pdeck.main.size()), false);
 		for(int32_t i = (int32_t)dueler.pdeck.main.size() - 1; i >= 0; --i) {
 			card_info.code = dueler.pdeck.main[i]->code;
-			pduel->DuelNewCard(&card_info);
+			TeamNewCard(card_info);
 			last_replay.Write<uint32_t>(dueler.pdeck.main[i]->code, false);
 		}
 		card_info.loc = LOCATION_EXTRA;
 		last_replay.Write<uint32_t>(static_cast<uint32_t>(dueler.pdeck.extra.size()), false);
 		for(int32_t i = (int32_t)dueler.pdeck.extra.size() - 1; i >= 0; --i) {
 			card_info.code = dueler.pdeck.extra[i]->code;
-			pduel->DuelNewCard(&card_info);
+			TeamNewCard(card_info);
 			last_replay.Write<uint32_t>(dueler.pdeck.extra[i]->code, false);
 		}
 	}
@@ -726,6 +735,7 @@ void GenericDuel::TPResult(DuelPlayer* dp, uint8_t tp) {
 	for(auto& obs : observers)
 		NetServer::ReSendToPlayer(obs);
 	packets_cache.emplace_back(startbuf, 18);
+	std::memcpy(team_start_buf, startbuf, sizeof(team_start_buf));
 	startbuf[1] = 0;
 	replay_stream.emplace_back(startbuf, 17);
 	if(team_play) {
@@ -756,6 +766,12 @@ void GenericDuel::TPResult(DuelPlayer* dp, uint8_t tp) {
 	RefreshExtra(0);
 	RefreshExtra(1);
 	new_replay.WriteStream(replay_stream);
+	// Team play undo: the recordings up to here are the duel's fixed start
+	team_last_replay_size = last_replay.RecordedSize();
+	team_new_replay_size = new_replay.RecordedSize();
+	team_responses.clear();
+	team_undo_points.clear();
+	team_undo_pending = -1;
 	pduel->StartDuel();
 	Process();
 }
@@ -880,10 +896,7 @@ void GenericDuel::Sending(CoreUtils::Packet& packet, int& return_value, bool& re
 			++team_retries;
 			record = false;
 			const uint8_t team = static_cast<uint8_t>(team_last_prompt_team);
-			WaitforResponse(team);
-			NetServer::SendCoreUtilsPacketToPlayer(nullptr, STOC_GAME_MSG, team_last_prompt);
-			for(auto& dueler : TeamOf(team))
-				NetServer::ReSendToPlayer(dueler);
+			SendTeamPrompt(team, team_last_prompt);
 			return_value = 1;
 			break;
 		}
@@ -934,8 +947,12 @@ void GenericDuel::Sending(CoreUtils::Packet& packet, int& return_value, bool& re
 	case MSG_SELECT_BATTLECMD:
 	case MSG_SELECT_IDLECMD: {
 		player = BufferIO::Read<uint8_t>(pbuf);
-		WaitforResponse(player);
-		SEND_TEAM(player);
+		if(team_play)
+			SendTeamPrompt(player, packet);
+		else {
+			WaitforResponse(player);
+			SEND_TEAM(player);
+		}
 		record = false;
 		return_value = 1;
 		break;
@@ -969,8 +986,12 @@ void GenericDuel::Sending(CoreUtils::Packet& packet, int& return_value, bool& re
 	case MSG_ANNOUNCE_CARD:
 	case MSG_ANNOUNCE_NUMBER: {
 		player = BufferIO::Read<uint8_t>(pbuf);
-		WaitforResponse(player);
-		SEND_TEAM(player);
+		if(team_play)
+			SendTeamPrompt(player, packet);
+		else {
+			WaitforResponse(player);
+			SEND_TEAM(player);
+		}
 		record = false;
 		return_value = 1;
 		break;
@@ -986,8 +1007,12 @@ void GenericDuel::Sending(CoreUtils::Packet& packet, int& return_value, bool& re
 			if(info.controler != player)
 				BufferIO::Write<uint32_t>(pbufw, 0);
 		}
-		WaitforResponse(player);
-		SEND_TEAM(player);
+		if(team_play)
+			SendTeamPrompt(player, packet);
+		else {
+			WaitforResponse(player);
+			SEND_TEAM(player);
+		}
 		record = false;
 		return_value = 1;
 		break;
@@ -1004,8 +1029,12 @@ void GenericDuel::Sending(CoreUtils::Packet& packet, int& return_value, bool& re
 			if(controler != player)
 				BufferIO::Write<uint32_t>(pbufw, 0);
 		}
-		WaitforResponse(player);
-		SEND_TEAM(player);
+		if(team_play)
+			SendTeamPrompt(player, packet);
+		else {
+			WaitforResponse(player);
+			SEND_TEAM(player);
+		}
 		record = false;
 		return_value = 1;
 		break;
@@ -1029,8 +1058,12 @@ void GenericDuel::Sending(CoreUtils::Packet& packet, int& return_value, bool& re
 			if(info.controler != player)
 				BufferIO::Write<uint32_t>(pbufw, 0);
 		}
-		WaitforResponse(player);
-		SEND_TEAM(player);
+		if(team_play)
+			SendTeamPrompt(player, packet);
+		else {
+			WaitforResponse(player);
+			SEND_TEAM(player);
+		}
 		record = false;
 		return_value = 1;
 		break;
@@ -1331,6 +1364,8 @@ void GenericDuel::AfterParsing(const CoreUtils::Packet& packet, [[maybe_unused]]
 #undef DATA
 int GenericDuel::Analyze(CoreUtils::Packet packet) {
 	int return_value = 0;
+	if(team_play)
+		TeamTrack(packet);
 	replay_stream.clear();
 	bool record = true;
 	bool record_last = false;
@@ -1358,6 +1393,22 @@ void GenericDuel::GetResponse(DuelPlayer* dp, void* pdata, uint32_t len) {
 	if(team_play) {
 		// First answer wins: close the prompt for the teammate too
 		const uint8_t team = dp->type < players.home_size ? 0 : 1;
+		if(team_takeover_timer)
+			event_del(team_takeover_timer);
+		team_prompt_recipients.clear();
+		// Undo: keep every answer; an answer to the turn team's action menu is a point to go back to
+		const auto* bytes = static_cast<const uint8_t*>(pdata);
+		team_responses.emplace_back(bytes, bytes + len);
+		const auto answered = team_last_prompt.message;
+		if((answered == MSG_SELECT_IDLECMD || answered == MSG_SELECT_BATTLECMD) && team == team_turn_player)
+			team_undo_points.push_back({ team_responses.size() - 1, static_cast<int>(turn_count) });
+		// Partner prompts: whoever answers an action menu or a chain window starts the next action
+		if(answered == MSG_SELECT_IDLECMD || answered == MSG_SELECT_BATTLECMD || answered == MSG_SELECT_CHAIN) {
+			auto& members = TeamOf(team);
+			for(size_t j = 0; j < members.size(); ++j)
+				if(members[j].player == dp)
+					team_cur_owner[team] = static_cast<int8_t>(j);
+		}
 		static constexpr uint8_t taken = MSG_TEAM_PROMPT_TAKEN;
 		team_prompt_open = -1;
 		// Tell everyone which teammate acted, for the duel log
@@ -1442,19 +1493,292 @@ void GenericDuel::WaitforResponse(uint8_t playerid) {
 	if(team_play) {
 		team_prompt_open = static_cast<int8_t>(playerid);
 		for(auto& dueler : TeamOf(playerid)) {
-			if(!awaiting_team_sync.count(dueler.player))
+			if(!awaiting_team_sync.count(dueler.player) && TeamIsRecipient(dueler.player))
 				dueler.player->state = CTOS_RESPONSE;
 		}
 	} else {
 		cur_player[playerid]->state = CTOS_RESPONSE;
 	}
 }
+// ---------------------------------------------------------------- team play: partner prompts
+// Turn, chain-link and owner bookkeeping, from the engine's messages
+void GenericDuel::TeamTrack(const CoreUtils::Packet& packet) {
+	const auto* d = packet.data();
+	const auto size = packet.buff_size();
+	switch(packet.message) {
+	case MSG_NEW_TURN:
+		if(size >= 1)
+			team_turn_player = d[0] & 1;
+		break;
+	case MSG_CHAINING: {
+		// code(4) loc_info(10) controller(1) location(1) sequence(4) description(8) chain count(4)
+		if(size < 32)
+			break;
+		const uint8_t team = d[14] & 1;
+		uint32_t count; std::memcpy(&count, d + 28, sizeof(count));
+		team_link_owner[count] = { team, team_cur_owner[team] };
+		team_active_link = count;
+		break;
+	}
+	case MSG_CHAIN_SOLVING:
+		if(size >= 1)
+			team_active_link = d[0];
+		break;
+	case MSG_CHAINED:
+	case MSG_CHAIN_SOLVED:
+		team_active_link = 0;
+		break;
+	case MSG_CHAIN_END:
+		team_active_link = 0;
+		team_link_owner.clear();
+		break;
+	default:
+		break;
+	}
+}
+// The teammate a prompt to `team` belongs to, or -1 if it is for the whole team
+int8_t GenericDuel::TeamPromptOwner(uint8_t team, uint8_t message) const {
+	// The action menus and "chain?" windows are always shared
+	if(message == MSG_SELECT_IDLECMD || message == MSG_SELECT_BATTLECMD || message == MSG_SELECT_CHAIN)
+		return -1;
+	if(team_active_link) {
+		auto it = team_link_owner.find(team_active_link);
+		if(it == team_link_owner.end() || it->second.team != team)
+			return -1; // another team's effect asks us something: shared
+		return it->second.duelist;
+	}
+	return team_cur_owner[team];
+}
+// Send a prompt to its owner, and to their teammate unless the teammate chose to hide prompts that
+// are not theirs. A hidden teammate is told to wait, and gets the prompt if the owner has not
+// answered within 30 seconds.
+void GenericDuel::SendTeamPrompt(uint8_t team, const CoreUtils::Packet& packet) {
+	const int8_t owner = TeamPromptOwner(team, packet.message);
+	auto& members = TeamOf(team);
+	team_prompt_recipients.clear();
+	std::vector<DuelPlayer*> waiting;
+	for(size_t j = 0; j < members.size(); ++j) {
+		auto* p = members[j].player;
+		auto pref = team_show_partner.find(p);
+		const bool shows_partner = pref == team_show_partner.end() || pref->second;
+		if(owner < 0 || static_cast<size_t>(owner) == j || shows_partner)
+			team_prompt_recipients.insert(p);
+		else
+			waiting.push_back(p);
+	}
+	WaitforResponse(team);
+	NetServer::SendCoreUtilsPacketToPlayer(nullptr, STOC_GAME_MSG, packet);
+	for(auto* p : team_prompt_recipients)
+		NetServer::ReSendToPlayer(p);
+	if(waiting.empty()) {
+		team_prompt_recipients.clear();
+		if(team_takeover_timer)
+			event_del(team_takeover_timer);
+		return;
+	}
+	uint8_t wait[2] = { MSG_TEAM_PROMPT_WAIT, static_cast<uint8_t>(owner) };
+	NetServer::SendBufferToPlayer(nullptr, STOC_GAME_MSG, wait, sizeof(wait));
+	for(auto* p : waiting)
+		NetServer::ReSendToPlayer(p);
+	if(NetServer::muted)
+		return;
+	if(!team_takeover_timer)
+		team_takeover_timer = event_new(NetServer::GetEventBase(), -1, EV_TIMEOUT, TeamTakeoverTimer, this);
+	timeval delay{ 30, 0 };
+	event_add(team_takeover_timer, &delay);
+}
+void GenericDuel::TeamTakeoverTimer(evutil_socket_t, short, void* arg) {
+	static_cast<GenericDuel*>(arg)->TeamTakeover();
+}
+// The prompt's owner did not answer in time: offer it to the rest of the team
+void GenericDuel::TeamTakeover() {
+	if(team_prompt_open < 0 || team_prompt_recipients.empty() || team_undo_pending >= 0)
+		return;
+	const uint8_t team = static_cast<uint8_t>(team_prompt_open);
+	for(auto& dueler : TeamOf(team)) {
+		auto* p = dueler.player;
+		if(team_prompt_recipients.count(p))
+			continue;
+		team_prompt_recipients.insert(p);
+		if(!awaiting_team_sync.count(p))
+			p->state = CTOS_RESPONSE;
+		static constexpr uint8_t takeover = MSG_TEAM_TAKEOVER;
+		NetServer::SendPacketToPlayer(p, STOC_GAME_MSG, takeover);
+		NetServer::SendCoreUtilsPacketToPlayer(p, STOC_GAME_MSG, team_last_prompt);
+	}
+}
+void GenericDuel::TeamPromptPref(DuelPlayer* dp, uint8_t show) {
+	team_show_partner[dp] = show != 0;
+}
+
+// ---------------------------------------------------------------- team play: undo
+void GenericDuel::TeamNewCard(OCG_NewCardInfo info) {
+	team_recipe_cards.push_back(info);
+	pduel->DuelNewCard(&info);
+}
+void GenericDuel::TeamSendToAll(void* buffer, size_t len) {
+	NetServer::SendBufferToPlayer(nullptr, STOC_GAME_MSG, buffer, len);
+	ResendToAll();
+}
+void GenericDuel::TeamUndo(DuelPlayer* dp, uint8_t kind) {
+	if(!team_play || !pduel)
+		return;
+	const uint8_t team = dp->type < players.home_size ? 0 : 1;
+	uint8_t actor = 0xff;
+	{
+		auto& members = TeamOf(team);
+		for(size_t j = 0; j < members.size(); ++j)
+			if(members[j].player == dp)
+				actor = static_cast<uint8_t>(j);
+	}
+	if(actor == 0xff)
+		return; // observers cannot ask or answer
+	if(kind == 0) {
+		// Only the turn team, while its action menu is open, and only for this turn's actions
+		if(team_undo_pending >= 0 || team != team_turn_player || team_prompt_open != team)
+			return;
+		const auto open = team_last_prompt.message;
+		if(open != MSG_SELECT_IDLECMD && open != MSG_SELECT_BATTLECMD)
+			return;
+		if(team_undo_points.empty() || team_undo_points.back().turn != turn_count) {
+			uint8_t nothing[4] = { MSG_TEAM_UNDO, TEAM_UNDO_NOTHING, team, actor };
+			NetServer::SendBufferToPlayer(dp, STOC_GAME_MSG, nothing, sizeof(nothing));
+			return;
+		}
+		team_undo_pending = static_cast<int8_t>(team);
+		// Freeze the requesting team until the opponents decide
+		if(team_takeover_timer)
+			event_del(team_takeover_timer);
+		for(auto& dueler : TeamOf(team))
+			dueler.player->state = 0xff;
+		uint8_t ask[4] = { MSG_TEAM_UNDO, TEAM_UNDO_ASK, team, actor };
+		NetServer::SendBufferToPlayer(nullptr, STOC_GAME_MSG, ask, sizeof(ask));
+		for(auto& dueler : TeamOf(1 - team))
+			NetServer::ReSendToPlayer(dueler);
+		ask[1] = TEAM_UNDO_WAITING;
+		NetServer::SendBufferToPlayer(nullptr, STOC_GAME_MSG, ask, sizeof(ask));
+		for(auto& dueler : TeamOf(team))
+			NetServer::ReSendToPlayer(dueler);
+		return;
+	}
+	// An answer from the opposing team
+	if(team_undo_pending < 0 || team == team_undo_pending || (kind != 1 && kind != 2))
+		return;
+	const uint8_t requester = static_cast<uint8_t>(team_undo_pending);
+	team_undo_pending = -1;
+	uint8_t result[4] = { MSG_TEAM_UNDO, kind == 1 ? TEAM_UNDO_ACCEPTED : TEAM_UNDO_REJECTED, team, actor };
+	TeamSendToAll(result, sizeof(result));
+	if(kind == 2) {
+		// Rejected: give the requesting team its action menu back
+		SendTeamPrompt(requester, team_last_prompt);
+		return;
+	}
+	const auto point = team_undo_points.back().response;
+	team_undo_points.pop_back();
+	TeamRebuildTo(point);
+	TeamResync();
+}
+// Rebuild the duel from its recipe and replay the first `responses` answers, without sending anything.
+// The engine is deterministic (same seed, cards and answers), so this lands exactly where the duel
+// was when that answer was about to be given.
+void GenericDuel::TeamRebuildTo(size_t responses) {
+	NetServer::muted = true;
+	if(team_takeover_timer)
+		event_del(team_takeover_timer);
+	packets_cache.clear();
+	replay_stream.clear();
+	turn_count = 0;
+	players.home_iterator = players.home.begin();
+	players.opposing_iterator = players.opposing.end() - 1;
+	cur_player[0] = players.home_iterator->player;
+	cur_player[1] = players.opposing_iterator->player;
+	team_prompt_open = -1;
+	awaiting_team_sync.clear();
+	team_piles_dirty = false;
+	team_last_prompt_team = -1;
+	team_retries = 0;
+	team_cur_owner[0] = team_cur_owner[1] = -1;
+	team_link_owner.clear();
+	team_active_link = 0;
+	team_prompt_recipients.clear();
+	team_turn_player = 0;
+	last_replay.TruncateRecord(team_last_replay_size);
+	new_replay.TruncateRecord(team_new_replay_size);
+	pduel = mainGame->SetupDuel(team_recipe_opts);
+	for(auto info : team_recipe_cards)
+		pduel->DuelNewCard(&info);
+	packets_cache.emplace_back(team_start_buf, sizeof(team_start_buf));
+	RefreshExtra(0);
+	RefreshExtra(1);
+	replay_stream.clear();
+	pduel->StartDuel();
+	size_t fed = 0;
+	for(;;) {
+		const auto engFlag = pduel->DuelProcess();
+		int stop = 0;
+		for(auto& message : CoreUtils::ParseMessages(pduel.get())) {
+			stop = Analyze(std::move(message));
+			if(stop)
+				break;
+		}
+		if(team_piles_dirty && stop != 2) {
+			team_piles_dirty = false;
+			RefreshTeamPiles();
+		}
+		if(stop == 1) {
+			if(fed >= responses)
+				break;
+			auto& answer = team_responses[fed++];
+			last_replay.Write<uint8_t>(static_cast<uint8_t>(answer.size()), false);
+			last_replay.WriteData(answer.data(), answer.size());
+			pduel->DuelSetResponse(answer.data(), static_cast<uint32_t>(answer.size()));
+			continue;
+		}
+		if(stop == 2 || engFlag == OCG_DUEL_STATUS_END)
+			break;
+	}
+	team_responses.resize(std::min(team_responses.size(), responses));
+	NetServer::muted = false;
+}
+// After a rebuild: every client clears its field and catches up on the rewound duel from its own
+// seat, then gets its private cards and the open prompt again
+void GenericDuel::TeamResync() {
+	uint8_t reset[4] = { MSG_TEAM_UNDO, TEAM_UNDO_RESET, 0, 0 };
+	TeamSendToAll(reset, sizeof(reset));
+	auto catchup = [this](DuelPlayer* p, uint8_t seat) {
+		char on = 1;
+		NetServer::SendPacketToPlayer(p, STOC_CATCHUP, on);
+		uint8_t start[sizeof(team_start_buf)];
+		std::memcpy(start, team_start_buf, sizeof(start));
+		start[1] = seat;
+		NetServer::SendBufferToPlayer(p, STOC_GAME_MSG, start, sizeof(start));
+		for(size_t i = 1; i < packets_cache.size(); ++i)
+			NetServer::SendCoreUtilsPacketToPlayer(p, STOC_GAME_MSG, packets_cache[i]);
+		char off = 0;
+		NetServer::SendPacketToPlayer(p, STOC_CATCHUP, off);
+	};
+	for(auto& dueler : players.home)
+		catchup(dueler.player, 0);
+	for(auto& dueler : players.opposing)
+		catchup(dueler.player, 1);
+	for(auto* obs : observers)
+		catchup(obs, team_start_buf[1]);
+	RefreshMzone(0);
+	RefreshMzone(1);
+	RefreshSzone(0);
+	RefreshSzone(1);
+	RefreshHand(0);
+	RefreshHand(1);
+	RefreshTeamPiles();
+	if(team_last_prompt_team >= 0)
+		SendTeamPrompt(static_cast<uint8_t>(team_last_prompt_team), team_last_prompt);
+}
 void GenericDuel::TeamSync(DuelPlayer* dp) {
 	if(!team_play || !awaiting_team_sync.erase(dp))
 		return;
 	// Their client is now in step with the server: let them answer any prompt open for their team
 	const uint8_t team = dp->type < players.home_size ? 0 : 1;
-	dp->state = (team_prompt_open == team) ? CTOS_RESPONSE : 0xff;
+	dp->state = (team_prompt_open == team && TeamIsRecipient(dp)) ? CTOS_RESPONSE : 0xff;
 }
 void GenericDuel::TimeConfirm([[maybe_unused]] DuelPlayer* dp) {
 	return;

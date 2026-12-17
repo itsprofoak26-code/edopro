@@ -303,7 +303,9 @@ void NetServer::HandleCTOSPacket(DuelPlayer* dp, uint8_t* data, uint32_t len) {
 	static constexpr ClientVersion serverversion{ EXPAND_VERSION(CLIENT_VERSION) };
 	auto* pdata = data;
 	uint8_t pktType = BufferIO::Read<uint8_t>(pdata);
-	if((pktType != CTOS_SURRENDER) && (pktType != CTOS_CHAT) && (dp->state == 0xff || (dp->state && dp->state != pktType)))
+	// Team play settings and undo requests are accepted whatever the player is expected to send next
+	if((pktType != CTOS_SURRENDER) && (pktType != CTOS_CHAT) && (pktType != CTOS_TEAM_PROMPT_PREF) && (pktType != CTOS_TEAM_UNDO)
+	   && (dp->state == 0xff || (dp->state && dp->state != pktType)))
 		return;
 	switch(pktType) {
 	case CTOS_RESPONSE: {
@@ -322,6 +324,18 @@ void NetServer::HandleCTOSPacket(DuelPlayer* dp, uint8_t* data, uint32_t len) {
 		if(!dp->game || !duel_mode->pduel)
 			return;
 		duel_mode->TeamSync(dp);
+		break;
+	}
+	case CTOS_TEAM_PROMPT_PREF: {
+		if(!dp->game || len < 2)
+			return;
+		duel_mode->TeamPromptPref(dp, BufferIO::Read<uint8_t>(pdata));
+		break;
+	}
+	case CTOS_TEAM_UNDO: {
+		if(!dp->game || !duel_mode->pduel || len < 2)
+			return;
+		duel_mode->TeamUndo(dp, BufferIO::Read<uint8_t>(pdata));
 		break;
 	}
 	case CTOS_CHAT: {

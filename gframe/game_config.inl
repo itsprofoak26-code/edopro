@@ -105,6 +105,8 @@ OPTION(bool, discordIntegration, true)
 // Team play: builds before v7 had no Discord support and saved discordIntegration = 0;
 // the first start with Discord support turns it back on once (see Game::Initialize)
 OPTION(bool, teamplayDiscordRestored, false)
+// Team play: also show my teammate's prompts (they can then be answered by either of us)
+OPTION(bool, teamplayPartnerPrompts, true)
 OPTION(bool, noClientUpdates, false)
 OPTION(bool, logDownloadErrors, false)
 OPTION(uint8_t, maxImagesPerFrame, 50)

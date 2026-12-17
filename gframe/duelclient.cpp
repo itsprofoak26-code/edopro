@@ -47,6 +47,7 @@ bool DuelClient::is_closing = false;
 uint64_t DuelClient::select_hint = 0;
 std::wstring DuelClient::event_string;
 std::atomic<bool> DuelClient::team_prompt_dismissed{ false };
+bool DuelClient::team_undo_query = false;
 RNG::mt19937 DuelClient::rnd;
 
 ReplayStream DuelClient::replay_stream;
@@ -453,6 +454,84 @@ void DuelClient::HandleSTOCPacketLanAsync(const std::vector<uint8_t>& data) {
 			mainGame->dInfo.team_hand_view = 0;
 			mainGame->UpdateHandViewButton();
 			mainGame->dField.RefreshAllCards();
+			// Tell the server whether we also want our teammate's prompts (local setting)
+			if(mainGame->dInfo.team_duelist < 2) {
+				const uint8_t show = gGameConfig->teamplayPartnerPrompts ? 1 : 0;
+				SendPacketToServer(CTOS_TEAM_PROMPT_PREF, show);
+			}
+			break;
+		}
+		if(len > 2 && pdata[0] == MSG_TEAM_PROMPT_WAIT) {
+			// Team play: this prompt belongs to our teammate and we chose not to see their prompts
+			std::lock_guard<epro::mutex> lock(mainGame->gMutex);
+			const auto& info = mainGame->dInfo;
+			const uint8_t my_team = mainGame->LocalPlayer(0);
+			const uint8_t owner = pdata[1];
+			std::wstring name = (my_team < 2 && owner < 2) ? info.team_names[my_team][owner] : L"";
+			mainGame->stHintMsg->setText(epro::format(L"Waiting for {}...", name.empty() ? L"your teammate" : name).data());
+			mainGame->stHintMsg->setVisible(true);
+			break;
+		}
+		if(len > 1 && pdata[0] == MSG_TEAM_TAKEOVER) {
+			std::lock_guard<epro::mutex> lock(mainGame->gMutex);
+			mainGame->stHintMsg->setText(L"Your teammate hasn't answered - you can answer this prompt");
+			mainGame->stHintMsg->setVisible(true);
+			mainGame->AddLog(L"Your teammate didn't answer in 30 seconds; the prompt was passed to you");
+			break;
+		}
+		if(len > 4 && pdata[0] == MSG_TEAM_UNDO) {
+			// Team play: undo requests
+			const uint8_t kind = pdata[1], team = pdata[2], actor = pdata[3];
+			std::lock_guard<epro::mutex> lock(mainGame->gMutex);
+			const auto& info = mainGame->dInfo;
+			const int lobby_team = info.team_swapped ? 2 - team : team + 1;
+			const std::wstring who = epro::format(L"{} (Team {})",
+				(team < 2 && actor < 2 && !info.team_names[team][actor].empty()) ? info.team_names[team][actor] : L"A player", lobby_team);
+			switch(kind) {
+			case TEAM_UNDO_ASK:
+				team_undo_query = true;
+				mainGame->stQMessage->setText(epro::format(L"{} asks to undo their last action.\nAccept?", who).data());
+				mainGame->PopupElement(mainGame->wQuery);
+				break;
+			case TEAM_UNDO_WAITING:
+				mainGame->stHintMsg->setText(L"Undo requested - waiting for the opponents to accept or reject");
+				mainGame->stHintMsg->setVisible(true);
+				break;
+			case TEAM_UNDO_REJECTED:
+				if(team_undo_query && mainGame->wQuery->isVisible())
+					mainGame->HideElement(mainGame->wQuery);
+				team_undo_query = false;
+				mainGame->AddLog(epro::format(L"{} rejected the undo", who));
+				mainGame->stHintMsg->setText(L"The undo was rejected");
+				mainGame->stHintMsg->setVisible(true);
+				break;
+			case TEAM_UNDO_ACCEPTED:
+				if(team_undo_query && mainGame->wQuery->isVisible())
+					mainGame->HideElement(mainGame->wQuery);
+				team_undo_query = false;
+				mainGame->stHintMsg->setText(L"Undo accepted - rewinding the last action...");
+				mainGame->stHintMsg->setVisible(true);
+				break;
+			case TEAM_UNDO_RESET:
+				// The rewound duel follows as a catch-up: start from an empty field and log
+				ClearPromptUI();
+				for(auto* window : { mainGame->wQuery, mainGame->wOptions, mainGame->wPosSelect, mainGame->wCardSelect,
+				                     mainGame->wANNumber, mainGame->wANCard, mainGame->wANAttribute, mainGame->wANRace,
+				                     mainGame->wFTSelect, mainGame->wCmdMenu }) {
+					if(window->isVisible())
+						mainGame->HideElement(window);
+				}
+				mainGame->dField.Clear();
+				mainGame->lstLog->clear();
+				mainGame->logParam.clear();
+				break;
+			case TEAM_UNDO_NOTHING:
+				mainGame->stHintMsg->setText(L"Nothing to undo this turn");
+				mainGame->stHintMsg->setVisible(true);
+				break;
+			default:
+				break;
+			}
 			break;
 		}
 		if(len > 3 && pdata[0] == MSG_TEAM_ACTOR) {
@@ -2998,9 +3077,13 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
 	}
 	case MSG_NEW_TURN: {
 		Play(SoundManager::SFX::NEXT_TURN);
-		/*const auto player = */mainGame->LocalPlayer(BufferIO::Read<uint8_t>(pbuf));
+		const auto turn_player = mainGame->LocalPlayer(BufferIO::Read<uint8_t>(pbuf));
 		auto lock = LockIf();
 		mainGame->dInfo.turn++;
+		// Team play: the Undo button is for the team whose turn it is
+		mainGame->dInfo.team_turn_mine = turn_player == 0;
+		if(mainGame->dInfo.duel_params & DUEL_TEAM_PLAY)
+			mainGame->UpdateHandViewButton();
 		if(!mainGame->dInfo.isReplay && !mainGame->dInfo.isSingleMode && mainGame->dInfo.player_type < (mainGame->dInfo.team1 + mainGame->dInfo.team2)) {
 			mainGame->btnLeaveGame->setText(gDataManager->GetSysString(1351).data());
 			mainGame->btnLeaveGame->setVisible(true);

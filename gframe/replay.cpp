@@ -14,9 +14,24 @@ void Replay::BeginRecord(bool write, epro::path_string name) {
 		fp = nullptr;
 	}
 	is_recording = true;
+	record_path.clear();
 	if(write) {
 		fp = fileopen(name.data(), "wb");
 		is_recording = fp != nullptr;
+		record_path = name;
+	}
+}
+void Replay::TruncateRecord(size_t size) {
+	if(!is_recording || size > replay_data.size())
+		return;
+	replay_data.resize(size);
+	if(fp != nullptr) {
+		fclose(fp);
+		fp = fileopen(record_path.data(), "wb");
+		if(fp != nullptr && !replay_data.empty()) {
+			fwrite(replay_data.data(), 1, replay_data.size(), fp);
+			fflush(fp);
+		}
 	}
 }
 void Replay::WritePacket(const CoreUtils::Packet& p) {

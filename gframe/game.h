@@ -91,6 +91,7 @@ struct DuelInfo {
 	std::wstring team_names[2][2];          // team play: names by core team and duelist
 	uint8_t team_actor[2]{ 0xff, 0xff };    // team play: last teammate who answered, per core team
 	bool team_swapped{ false };             // team play: core team 0 is lobby team 2
+	bool team_turn_mine{ false };           // team play: it is our team's turn
 	// Team play hand view: 0 = my hand, 1 = partner's hand, 2 = both
 	uint8_t team_hand_view{ 0 };
 	int turn;
@@ -215,6 +216,8 @@ struct host_creation_panel_elements {
 	irr::gui::IGUIButton* btnRelayMode;
 	irr::gui::IGUIButton* btnTeamPlay; // team play: both teammates active at once
 	irr::gui::IGUIButton* btnHandView; // team play: cycles my hand / partner hand / both
+	irr::gui::IGUIButton* btnPartnerPrompts; // team play: show / hide my teammate's prompts (local)
+	irr::gui::IGUIButton* btnTeamUndo; // team play: ask the opponents to undo our last action
 	irr::gui::IGUIComboBox* cbMatchMode;
 	irr::gui::IGUIComboBox* cbRule;
 	irr::gui::IGUIEditBox* ebTimeLimit;

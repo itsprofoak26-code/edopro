@@ -77,6 +77,9 @@ public:
 class Replay {
 public:
 	void BeginRecord(bool write = true, epro::path_string name = EPRO_TEXT("./replay/_LastReplay.yrpX"));
+	// Team play undo: how much has been recorded, and cut the recording back to that size
+	size_t RecordedSize() const { return replay_data.size(); }
+	void TruncateRecord(size_t size);
 	void WriteStream(const ReplayStream& stream);
 	void WritePacket(const CoreUtils::Packet& p);
 	bool IsStreamedReplay();
@@ -138,6 +141,7 @@ private:
 	bool ReadName(wchar_t* data);
 	bool ReadNextPacket(CoreUtils::Packet* packet);
 	FILE* fp{ nullptr };
+	epro::path_string record_path;
 	size_t data_position;
 	void ParseNames();
 	void ParseParams();

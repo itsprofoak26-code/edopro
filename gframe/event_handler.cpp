@@ -189,6 +189,19 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
 				mainGame->dField.RefreshAllCards();
 				break;
 			}
+			case BUTTON_PARTNER_PROMPTS: {
+				// Team play: only affects what this player sees; the teammate keeps their own setting
+				gGameConfig->teamplayPartnerPrompts = !gGameConfig->teamplayPartnerPrompts;
+				mainGame->UpdateHandViewButton();
+				const uint8_t show = gGameConfig->teamplayPartnerPrompts ? 1 : 0;
+				DuelClient::SendPacketToServer(CTOS_TEAM_PROMPT_PREF, show);
+				break;
+			}
+			case BUTTON_TEAM_UNDO: {
+				const uint8_t request = 0;
+				DuelClient::SendPacketToServer(CTOS_TEAM_UNDO, request);
+				break;
+			}
 			case BUTTON_CHAIN_IGNORE:
 			case BUTTON_CHAIN_ALWAYS:
 			case BUTTON_CHAIN_WHENAVAIL: {
@@ -210,6 +223,14 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
 				break;
 			}
 			case BUTTON_YES: {
+				if(DuelClient::team_undo_query) {
+					// Team play: accept the opponents' undo request
+					DuelClient::team_undo_query = false;
+					mainGame->HideElement(mainGame->wQuery);
+					const uint8_t accept = 1;
+					DuelClient::SendPacketToServer(CTOS_TEAM_UNDO, accept);
+					break;
+				}
 				if(mainGame->dInfo.checkRematch) {
 					mainGame->dInfo.checkRematch = false;
 					mainGame->HideElement(mainGame->wQuery);
@@ -248,6 +269,13 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
 				break;
 			}
 			case BUTTON_NO: {
+				if(DuelClient::team_undo_query) {
+					DuelClient::team_undo_query = false;
+					mainGame->HideElement(mainGame->wQuery);
+					const uint8_t reject = 2;
+					DuelClient::SendPacketToServer(CTOS_TEAM_UNDO, reject);
+					break;
+				}
 				if(mainGame->dInfo.checkRematch) {
 					mainGame->dInfo.checkRematch = false;
 					mainGame->HideElement(mainGame->wQuery);

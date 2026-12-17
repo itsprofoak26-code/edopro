@@ -244,6 +244,8 @@ public:
 	virtual void GetResponse(DuelPlayer* dp, void* pdata, uint32_t len) = 0;
 	virtual void TimeConfirm(DuelPlayer* dp) = 0;
 	virtual void TeamSync(DuelPlayer*) {}
+	virtual void TeamPromptPref(DuelPlayer*, uint8_t) {}
+	virtual void TeamUndo(DuelPlayer*, uint8_t) {}
 	virtual void EndDuel() = 0;
 
 public:
@@ -285,6 +287,8 @@ public:
 #define CTOS_CHAT			0x16
 // Team play: client confirms it closed a prompt its teammate already answered
 #define CTOS_TEAM_SYNC		0x17
+#define CTOS_TEAM_PROMPT_PREF	0x18 // team play: uint8 1 = also show me my teammate's prompts (default), 0 = only mine
+#define CTOS_TEAM_UNDO		0x19 // team play: uint8 0 = request undo, 1 = accept, 2 = reject
 #define CTOS_HS_TODUELIST	0x20
 #define CTOS_HS_TOOBSERVER	0x21
 #define CTOS_HS_READY		0x22

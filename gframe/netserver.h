@@ -24,6 +24,9 @@ private:
 	static uint16_t last_sent;
 
 public:
+	// Team play undo rebuilds the duel by replaying it; nothing may be sent while that runs
+	static inline bool muted = false;
+	static event_base* GetEventBase() { return net_evbase; }
 	static bool StartServer(uint16_t port);
 	static bool StartBroadcast();
 	static void StopServer();
@@ -42,7 +45,7 @@ public:
 		BufferIO::Write<uint16_t>(p, 1u);
 		BufferIO::Write<uint8_t>(p, proto);
 		last_sent = 3u;
-		if(!dp)
+		if(!dp || muted)
 			return;
 		bufferevent_write(dp->bev, net_server_write, last_sent);
 	}
@@ -53,7 +56,7 @@ public:
 		BufferIO::Write<uint8_t>(p, proto);
 		memcpy(p, &st, sizeof(ST));
 		last_sent = static_cast<uint16_t>(sizeof(ST) + 3u);
-		if(dp)
+		if(dp && !muted)
 			bufferevent_write(dp->bev, net_server_write, last_sent);
 	}
 	static void SendBufferToPlayer(DuelPlayer* dp, uint8_t proto, void* buffer, size_t len) {
@@ -62,7 +65,7 @@ public:
 		BufferIO::Write<uint8_t>(p, proto);
 		memcpy(p, buffer, len);
 		last_sent = static_cast<uint16_t>(len + 3u);
-		if(dp)
+		if(dp && !muted)
 			bufferevent_write(dp->bev, net_server_write, last_sent);
 	}
 	static void SendBufferToPlayer(DuelPlayer* dp, uint8_t proto, const std::vector<uint8_t>& buffer) {
@@ -71,7 +74,7 @@ public:
 		BufferIO::Write<uint8_t>(p, proto);
 		memcpy(p, buffer.data(), buffer.size());
 		last_sent = static_cast<uint16_t>(buffer.size() + 3u);
-		if(dp)
+		if(dp && !muted)
 			bufferevent_write(dp->bev, net_server_write, last_sent);
 	}
 	static void SendCoreUtilsPacketToPlayer(DuelPlayer* dp, uint8_t proto, const CoreUtils::Packet& packet) {
@@ -83,11 +86,11 @@ public:
 		memcpy(p, packet.data(), packet.buff_size());
 
 		last_sent = static_cast<uint16_t>(packet.size() + sizeof(uint16_t) + sizeof(uint8_t));
-		if(dp)
+		if(dp && !muted)
 			bufferevent_write(dp->bev, net_server_write, last_sent);
 	}
 	static void ReSendToPlayer(DuelPlayer* dp) {
-		if(dp)
+		if(dp && !muted)
 			bufferevent_write(dp->bev, net_server_write, last_sent);
 	}
 };

@@ -863,6 +863,10 @@ void Game::Initialize() {
 	btnChainIgnore = AlignElementWithParent(env->addButton(Scale(205, 100, 295, 135), 0, BUTTON_CHAIN_IGNORE, gDataManager->GetSysString(1292).data()));
 	btnHandView = AlignElementWithParent(env->addButton(Scale(205, 220, 295, 255), 0, BUTTON_HAND_VIEW, L"Hand: Mine"));
 	btnHandView->setVisible(false);
+	btnPartnerPrompts =AlignElementWithParent(env->addButton(Scale(205, 300, 295, 335), 0, BUTTON_PARTNER_PROMPTS, L"Partner prompts: ON"));
+	btnPartnerPrompts->setVisible(false);
+	btnTeamUndo = AlignElementWithParent(env->addButton(Scale(205, 340, 295, 375), 0, BUTTON_TEAM_UNDO, L"Undo"));
+	btnTeamUndo->setVisible(false);
 	defaultStrings.emplace_back(btnChainIgnore, 1292);
 	btnChainAlways = AlignElementWithParent(env->addButton(Scale(205, 140, 295, 175), 0, BUTTON_CHAIN_ALWAYS, gDataManager->GetSysString(1293).data()));
 	defaultStrings.emplace_back(btnChainAlways, 1293);
@@ -3053,6 +3057,8 @@ void Game::CloseDuelWindow() {
 	btnChainWhenAvail->setVisible(false);
 	btnCancelOrFinish->setVisible(false);
 	btnHandView->setVisible(false);
+	btnPartnerPrompts->setVisible(false);
+	btnTeamUndo->setVisible(false);
 	btnShuffle->setVisible(false);
 	wChat->setVisible(false);
 	lstLog->clear();
@@ -4048,7 +4054,11 @@ void Game::ApplyLocale(size_t index, bool forced) {
 void Game::UpdateHandViewButton() {
 	static constexpr const wchar_t* labels[] = { L"Hand: Mine", L"Hand: Partner", L"Hand: Both" };
 	btnHandView->setText(labels[dInfo.team_hand_view % 3]);
-	btnHandView->setVisible(dInfo.team_duelist < 2 && (dInfo.duel_params & DUEL_TEAM_PLAY) && !dInfo.isReplay);
+	const bool team_duelist = dInfo.team_duelist < 2 && (dInfo.duel_params & DUEL_TEAM_PLAY) && !dInfo.isReplay;
+	btnHandView->setVisible(team_duelist);
+	btnPartnerPrompts->setText(gGameConfig->teamplayPartnerPrompts ? L"Partner prompts: ON" : L"Partner prompts: OFF");
+	btnPartnerPrompts->setVisible(team_duelist);
+	btnTeamUndo->setVisible(team_duelist && dInfo.team_turn_mine);
 }
 
 }

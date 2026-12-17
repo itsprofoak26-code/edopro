@@ -33,6 +33,8 @@ public:
 	void GetResponse(DuelPlayer* dp, void* pdata, uint32_t len) override;
 	void TimeConfirm(DuelPlayer* dp) override;
 	void TeamSync(DuelPlayer* dp) override;
+	void TeamPromptPref(DuelPlayer* dp, uint8_t show) override;
+	void TeamUndo(DuelPlayer* dp, uint8_t kind) override;
 	void EndDuel() override;
 
 	void BeforeParsing(const CoreUtils::Packet& packet, int& return_value, bool& record, bool& record_last);
@@ -55,6 +57,36 @@ public:
 	CoreUtils::Packet team_last_prompt;
 	int8_t team_last_prompt_team{ -1 };
 	int team_retries{ 0 };
+
+	// ---- Team play: partner prompts (each player may hide prompts that belong to their teammate)
+	std::map<DuelPlayer*, bool> team_show_partner;   // missing = shown (default)
+	int8_t team_cur_owner[2]{ -1, -1 };              // teammate who started the current action, per team
+	struct TeamLinkOwner { uint8_t team; int8_t duelist; };
+	std::map<uint32_t, TeamLinkOwner> team_link_owner; // chain link -> who activated it
+	uint32_t team_active_link{ 0 };                  // chain link being activated or resolved (0: none)
+	std::set<DuelPlayer*> team_prompt_recipients;    // who may answer the open prompt (empty: the whole team)
+	event* team_takeover_timer{ nullptr };
+	bool TeamIsRecipient(DuelPlayer* dp) const { return team_prompt_recipients.empty() || team_prompt_recipients.count(dp); }
+	int8_t TeamPromptOwner(uint8_t team, uint8_t message) const;
+	void SendTeamPrompt(uint8_t team, const CoreUtils::Packet& packet);
+	void TeamTakeover();
+	static void TeamTakeoverTimer(evutil_socket_t fd, short events, void* arg);
+	void TeamTrack(const CoreUtils::Packet& packet);
+
+	// ---- Team play: undo (rebuild the duel from its recipe and replay every answer but the last action)
+	OCG_DuelOptions team_recipe_opts{};
+	std::vector<OCG_NewCardInfo> team_recipe_cards;
+	uint8_t team_start_buf[18]{};
+	size_t team_last_replay_size{ 0 }, team_new_replay_size{ 0 };
+	std::vector<std::vector<uint8_t>> team_responses;
+	struct TeamUndoPoint { size_t response; int turn; };
+	std::vector<TeamUndoPoint> team_undo_points;
+	uint8_t team_turn_player{ 0 };
+	int8_t team_undo_pending{ -1 };                  // team that asked for an undo
+	void TeamNewCard(OCG_NewCardInfo info);
+	void TeamRebuildTo(size_t responses);
+	void TeamResync();
+	void TeamSendToAll(void* buffer, size_t len);
 	void RefreshGrave(uint8_t player, uint32_t flag = 0x381fff);
 	void RefreshExtra(uint8_t player, uint32_t flag = 0x381fff);
 	void RefreshLocation(uint8_t player, uint32_t flag, uint8_t location);
