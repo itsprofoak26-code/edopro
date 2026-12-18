@@ -863,7 +863,7 @@ void Game::Initialize() {
 	btnChainIgnore = AlignElementWithParent(env->addButton(Scale(205, 100, 295, 135), 0, BUTTON_CHAIN_IGNORE, gDataManager->GetSysString(1292).data()));
 	btnHandView = AlignElementWithParent(env->addButton(Scale(205, 220, 295, 255), 0, BUTTON_HAND_VIEW, L"Hand: Mine"));
 	btnHandView->setVisible(false);
-	btnPartnerPrompts =AlignElementWithParent(env->addButton(Scale(205, 300, 295, 335), 0, BUTTON_PARTNER_PROMPTS, L"Partner prompts: ON"));
+	btnPartnerPrompts =AlignElementWithParent(env->addButton(Scale(205, 300, 295, 335), 0, BUTTON_PARTNER_PROMPTS, L"Partner: ON"));
 	btnPartnerPrompts->setVisible(false);
 	btnTeamUndo = AlignElementWithParent(env->addButton(Scale(205, 340, 295, 375), 0, BUTTON_TEAM_UNDO, L"Undo"));
 	btnTeamUndo->setVisible(false);
@@ -883,7 +883,7 @@ void Game::Initialize() {
 	defaultStrings.emplace_back(btnShuffle, 1307);
 	btnShuffle->setVisible(false);
 	//cancel or finish
-	btnCancelOrFinish = AlignElementWithParent(env->addButton(Scale(205, 260, 295, 295), 0, BUTTON_CANCEL_OR_FINISH, gDataManager->GetSysString(1295).data()));
+	btnCancelOrFinish = AlignElementWithParent(env->addButton(Scale(205, 230, 295, 265), 0, BUTTON_CANCEL_OR_FINISH, gDataManager->GetSysString(1295).data()));
 	defaultStrings.emplace_back(btnCancelOrFinish, 1295);
 	btnCancelOrFinish->setVisible(false);
 	//leave/surrender/exit
@@ -3059,6 +3059,7 @@ void Game::CloseDuelWindow() {
 	btnHandView->setVisible(false);
 	btnPartnerPrompts->setVisible(false);
 	btnTeamUndo->setVisible(false);
+	ApplyTeamButtonLayout(false);
 	btnShuffle->setVisible(false);
 	wChat->setVisible(false);
 	lstLog->clear();
@@ -4056,9 +4057,26 @@ void Game::UpdateHandViewButton() {
 	btnHandView->setText(labels[dInfo.team_hand_view % 3]);
 	const bool team_duelist = dInfo.team_duelist < 2 && (dInfo.duel_params & DUEL_TEAM_PLAY) && !dInfo.isReplay;
 	btnHandView->setVisible(team_duelist);
-	btnPartnerPrompts->setText(gGameConfig->teamplayPartnerPrompts ? L"Partner prompts: ON" : L"Partner prompts: OFF");
+	btnPartnerPrompts->setText(gGameConfig->teamplayPartnerPrompts ? L"Partner: ON" : L"Partner: OFF");
 	btnPartnerPrompts->setVisible(team_duelist);
 	btnTeamUndo->setVisible(team_duelist && dInfo.team_turn_mine);
+	ApplyTeamButtonLayout(team_duelist);
+}
+// Team duels add three buttons to the column next to the card image, which must end above the
+// card text tabs (y 275). Compact: a shorter Surrender button and every button the same height.
+void Game::ApplyTeamButtonLayout(bool compact) {
+	struct Slot { irr::gui::IGUIElement* button; irr::s32 top, bottom; };
+	const Slot compact_slots[] = {
+		{ btnLeaveGame, 5, 40 }, { btnChainIgnore, 44, 72 }, { btnChainAlways, 76, 104 }, { btnChainWhenAvail, 108, 136 },
+		{ btnHandView, 140, 168 }, { btnPartnerPrompts, 172, 200 }, { btnTeamUndo, 204, 232 }, { btnCancelOrFinish, 236, 264 },
+	};
+	const Slot normal_slots[] = {
+		{ btnLeaveGame, 5, 80 }, { btnChainIgnore, 100, 135 }, { btnChainAlways, 140, 175 }, { btnChainWhenAvail, 180, 215 },
+		{ btnHandView, 220, 255 }, { btnPartnerPrompts, 300, 335 }, { btnTeamUndo, 340, 375 }, { btnCancelOrFinish, 230, 265 },
+	};
+	const Slot (&slots)[8] = compact ? compact_slots : normal_slots;
+	for(const auto& slot : slots)
+		slot.button->setRelativePosition(Resize(205, slot.top, 295, slot.bottom));
 }
 
 }

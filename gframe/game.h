@@ -551,6 +551,8 @@ public:
 	void DrawBackImage(irr::video::ITexture* texture, bool resized);
 	// Team play: refresh the hand-view toggle label and visibility
 	void UpdateHandViewButton();
+	// Team play: compact button column so every button fits above the card text
+	void ApplyTeamButtonLayout(bool compact);
 	void ShowElement(irr::gui::IGUIElement* element, int autoframe = 0);
 	void HideElement(irr::gui::IGUIElement* element, bool set_action = false);
 	void PopupElement(irr::gui::IGUIElement* element, int hideframe = 0);
