@@ -1402,8 +1402,13 @@ void GenericDuel::GetResponse(DuelPlayer* dp, void* pdata, uint32_t len) {
 		const auto answered = team_last_prompt.message;
 		if((answered == MSG_SELECT_IDLECMD || answered == MSG_SELECT_BATTLECMD) && team == team_turn_player)
 			team_undo_points.push_back({ team_responses.size() - 1, static_cast<int>(turn_count) });
-		// Partner prompts: whoever answers an action menu or a chain window starts the next action
-		if(answered == MSG_SELECT_IDLECMD || answered == MSG_SELECT_BATTLECMD || answered == MSG_SELECT_CHAIN) {
+		// Partner prompts: whoever picks an action from an action menu, or activates something in a
+		// chain window, starts the next action. Passing a chain window ("No", often sent automatically
+		// by the client) starts nothing and must not take the action over from the teammate.
+		int32_t chain_pick = -1;
+		if(answered == MSG_SELECT_CHAIN && len >= sizeof(chain_pick))
+			std::memcpy(&chain_pick, pdata, sizeof(chain_pick));
+		if(answered == MSG_SELECT_IDLECMD || answered == MSG_SELECT_BATTLECMD || (answered == MSG_SELECT_CHAIN && chain_pick >= 0)) {
 			auto& members = TeamOf(team);
 			for(size_t j = 0; j < members.size(); ++j)
 				if(members[j].player == dp)
@@ -1509,6 +1514,11 @@ void GenericDuel::TeamTrack(const CoreUtils::Packet& packet) {
 	case MSG_NEW_TURN:
 		if(size >= 1)
 			team_turn_player = d[0] & 1;
+		team_cur_owner[0] = team_cur_owner[1] = -1;
+		break;
+	case MSG_NEW_PHASE:
+		// Nobody has started anything in the new phase yet: its prompts are shared
+		team_cur_owner[0] = team_cur_owner[1] = -1;
 		break;
 	case MSG_CHAINING: {
 		// code(4) loc_info(10) controller(1) location(1) sequence(4) description(8) chain count(4)
