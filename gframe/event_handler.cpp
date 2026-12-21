@@ -198,6 +198,11 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
 				break;
 			}
 			case BUTTON_TEAM_UNDO: {
+				// Hand test: undo right away (no opponent to ask)
+				if(mainGame->dInfo.isSingleMode) {
+					SingleMode::Undo();
+					break;
+				}
 				const uint8_t request = 0;
 				DuelClient::SendPacketToServer(CTOS_TEAM_UNDO, request);
 				break;

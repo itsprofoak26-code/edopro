@@ -27,6 +27,30 @@ ReplayStream SingleMode::replay_stream;
 Signal SingleMode::singleSignal;
 epro::thread SingleMode::single_mode_thread;
 
+// Hand test undo: the duel is rebuilt from the same seed and Deck order, and every answer given
+// before the undone action is fed back to it (the engine is deterministic), skipping animations.
+namespace {
+bool is_undoing = false;
+size_t undo_target = 0;                         // answers to feed back
+std::vector<std::vector<uint8_t>> hand_answers; // every answer given in this hand test
+std::vector<size_t> hand_undo_points;           // index of each action-menu answer
+decltype(ygo::Utils::GetRandomNumberGeneratorSeed()) hand_seed{};
+Deck hand_deck;                                 // the Deck in its shuffled order
+bool IsPrompt(uint8_t msg) {
+	switch(msg) {
+	case MSG_SELECT_BATTLECMD: case MSG_SELECT_IDLECMD: case MSG_SELECT_EFFECTYN: case MSG_SELECT_YESNO:
+	case MSG_SELECT_OPTION: case MSG_SELECT_CARD: case MSG_SELECT_TRIBUTE: case MSG_SELECT_UNSELECT_CARD:
+	case MSG_SELECT_CHAIN: case MSG_SELECT_PLACE: case MSG_SELECT_DISFIELD: case MSG_SELECT_POSITION:
+	case MSG_SELECT_COUNTER: case MSG_SELECT_SUM: case MSG_SORT_CARD: case MSG_SORT_CHAIN:
+	case MSG_ROCK_PAPER_SCISSORS: case MSG_ANNOUNCE_RACE: case MSG_ANNOUNCE_ATTRIB: case MSG_ANNOUNCE_CARD:
+	case MSG_ANNOUNCE_NUMBER:
+		return true;
+	default:
+		return false;
+	}
+}
+}
+
 bool SingleMode::StartPlay(DuelOptions&& duelOptions) {
 	if(mainGame->dInfo.isSingleMode)
 		return false;
@@ -51,9 +75,26 @@ void SingleMode::Restart() {
 	StopPlay();
 	is_restarting = true;
 }
+void SingleMode::Undo() {
+	if(!mainGame->dInfo.isHandTest || hand_undo_points.empty())
+		return;
+	undo_target = hand_undo_points.back();
+	hand_undo_points.pop_back();
+	is_undoing = true;
+	StopPlay();
+	is_restarting = true;
+}
 void SingleMode::SetResponse(void* resp, size_t len) {
 	if(!pduel)
 		return;
+	if(mainGame->dInfo.isHandTest) {
+		const auto* bytes = static_cast<const uint8_t*>(resp);
+		if(mainGame->dInfo.curMsg == MSG_SELECT_IDLECMD || mainGame->dInfo.curMsg == MSG_SELECT_BATTLECMD) {
+			hand_undo_points.push_back(hand_answers.size());
+			mainGame->btnTeamUndo->setEnabled(true);
+		}
+		hand_answers.emplace_back(bytes, bytes + len);
+	}
 	last_replay.Write<uint8_t>(static_cast<uint8_t>(len), false);
 	last_replay.WriteData(resp, len);
 	pduel->DuelSetResponse(resp, static_cast<uint32_t>(len));
@@ -82,14 +123,25 @@ int SingleMode::SinglePlayThread(DuelOptions&& duelOptions) {
 	mainGame->btnLeaveGame->setRelativePosition(mainGame->Resize(205, 5, 295, 45));
 	is_continuing = false;
 	is_restarting = false;
+	is_undoing = false;
 	auto rnd = Utils::GetRandomNumberGenerator();
 restart:
+	// Hand test undo: rebuild the same duel (same seed and Deck order) and feed back the earlier answers
+	const bool undoing = is_undoing;
+	is_undoing = false;
+	if(!undoing) {
+		hand_seed = Utils::GetRandomNumberGeneratorSeed();
+		hand_answers.clear();
+		hand_undo_points.clear();
+	} else if(hand_answers.size() > undo_target) {
+		hand_answers.resize(undo_target);
+	}
 	mainGame->dInfo.isSingleMode = true;
 	OCG_Player team = { duelOptions.startingLP, duelOptions.startingDrawCount, duelOptions.drawCountPerTurn };
 	bool hand_test = mainGame->dInfo.isHandTest = (duelOptions.scriptName == "hand-test-mode");
 	if(hand_test)
 		opt |= DUEL_ATTACK_FIRST_TURN;
-	const auto seed = Utils::GetRandomNumberGeneratorSeed();
+	const auto seed = hand_seed;
 	pduel = mainGame->SetupDuel({ { seed[0], seed[1], seed[2], seed[3] }, opt, team, team });
 	mainGame->dInfo.duel_params = opt;
 	mainGame->dInfo.duel_field = mainGame->GetMasterRule(mainGame->dInfo.duel_params);
@@ -123,8 +175,13 @@ restart:
 		script_name = "hand-test-mode";
 		InitReplay();
 		Deck playerdeck(mainGame->deckBuilder.GetCurrentDeck());
-		if ((duelOptions.duelFlags & DUEL_PSEUDO_SHUFFLE) == 0)
-			std::shuffle(playerdeck.main.begin(), playerdeck.main.end(), rnd);
+		if(undoing) {
+			playerdeck = hand_deck;
+		} else {
+			if ((duelOptions.duelFlags & DUEL_PSEUDO_SHUFFLE) == 0)
+				std::shuffle(playerdeck.main.begin(), playerdeck.main.end(), rnd);
+			hand_deck = playerdeck;
+		}
 		auto LoadDeck = [&](uint8_t team) {
 			OCG_NewCardInfo card_info = { team, 0, 0, team, 0, 0, POS_FACEDOWN_DEFENSE };
 			card_info.loc = LOCATION_DECK;
@@ -217,6 +274,14 @@ restart:
 	mainGame->btnLeaveGame->setVisible(true);
 	mainGame->btnLeaveGame->setText(gDataManager->GetSysString(1210).data());
 	mainGame->btnRestartSingle->setVisible(true);
+	if(hand_test) {
+		// Surrender, Restart and Undo share the space above the chain buttons
+		mainGame->btnLeaveGame->setRelativePosition(mainGame->Resize(205, 5, 295, 32));
+		mainGame->btnRestartSingle->setRelativePosition(mainGame->Resize(205, 36, 295, 64));
+		mainGame->btnTeamUndo->setRelativePosition(mainGame->Resize(205, 68, 295, 96));
+		mainGame->btnTeamUndo->setVisible(true);
+		mainGame->btnTeamUndo->setEnabled(!hand_undo_points.empty());
+	}
 	mainGame->wPhase->setVisible(true);
 	mainGame->dField.Clear();
 	mainGame->dInfo.isFirst = true;
@@ -231,6 +296,11 @@ restart:
 	is_closing = false;
 	is_continuing = true;
 	int engFlag = 0;
+	// Undo: feed back the answers given before the undone action, without showing their prompts
+	const size_t feed_target = undoing ? hand_answers.size() : 0;
+	size_t fed = 0;
+	if(feed_target)
+		mainGame->dInfo.isCatchingUp = true;
 	for(auto& message : CoreUtils::ParseMessages(pduel.get()))
 		is_continuing = SinglePlayAnalyze(message) && is_continuing;
 	if(is_continuing) {
@@ -240,10 +310,25 @@ restart:
 			for(auto& message : CoreUtils::ParseMessages(pduel.get())) {
 				if(message.message == MSG_WIN && hand_test)
 					continue;
+				if(fed < feed_target && IsPrompt(message.message)) {
+					const auto& answer = hand_answers[fed++];
+					last_replay.Write<uint8_t>(static_cast<uint8_t>(answer.size()), false);
+					last_replay.WriteData(answer.data(), answer.size());
+					pduel->DuelSetResponse(answer.data(), static_cast<uint32_t>(answer.size()));
+					continue;
+				}
+				if(mainGame->dInfo.isCatchingUp && feed_target && fed == feed_target && IsPrompt(message.message)) {
+					// Caught up: show the board as it is now, then the prompt
+					mainGame->dInfo.isCatchingUp = false;
+					SinglePlayReload();
+					std::lock_guard<epro::mutex> lock(mainGame->gMutex);
+					mainGame->dField.RefreshAllCards();
+				}
 				is_continuing = SinglePlayAnalyze(message) && is_continuing;
 			}
 		} while(is_continuing && engFlag && mainGame->dInfo.curMsg != MSG_WIN);
 	}
+	mainGame->dInfo.isCatchingUp = false;
 	pduel = nullptr;
 	if(saveReplay && !is_restarting) {
 		last_replay.EndRecord(0x1000);

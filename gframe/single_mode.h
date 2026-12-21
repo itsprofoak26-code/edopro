@@ -33,6 +33,8 @@ public:
 	static bool StartPlay(DuelOptions&& duelOptions);
 	static void StopPlay(bool is_exiting = false);
 	static void Restart();
+	// Hand test: go back to before the last action taken from an action menu
+	static void Undo();
 	static void SetResponse(void* resp, size_t len);
 	static int SinglePlayThread(DuelOptions&& duelOptions);
 	static bool SinglePlayAnalyze(CoreUtils::Packet& packet);
