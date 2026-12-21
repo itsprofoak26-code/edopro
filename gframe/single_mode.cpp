@@ -254,6 +254,9 @@ restart:
 				mainGame->btnShuffle->setVisible(false);
 				mainGame->wChat->setVisible(false);
 				mainGame->btnRestartSingle->setVisible(false);
+				mainGame->btnRestartSingle->setRelativePosition(mainGame->Resize(205, 50, 295, 90));
+				mainGame->btnTeamUndo->setVisible(false);
+				mainGame->btnTeamUndo->setEnabled(true);
 				mainGame->wPhase->setVisible(false);
 				mainGame->deckBuilder.Initialize(false);
 			}
@@ -409,6 +412,9 @@ restart:
 			mainGame->btnShuffle->setVisible(false);
 			mainGame->wChat->setVisible(false);
 			mainGame->btnRestartSingle->setVisible(false);
+			mainGame->btnRestartSingle->setRelativePosition(mainGame->Resize(205, 50, 295, 90));
+			mainGame->btnTeamUndo->setVisible(false);
+			mainGame->btnTeamUndo->setEnabled(true);
 			mainGame->wPhase->setVisible(false);
 			mainGame->deckBuilder.Initialize(false);
 		}
