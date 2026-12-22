@@ -91,6 +91,7 @@ struct DuelInfo {
 	std::wstring team_names[2][3];          // team play: names by core team and duelist
 	uint8_t team_sizes[2]{ 2, 2 };          // team play: duelists per core team (0 = empty practice team)
 	uint8_t team_actor[2]{ 0xff, 0xff };    // team play: last teammate who answered, per core team
+	bool team_practice{ false };            // team play: practice room, nobody on the second team
 	bool team_swapped{ false };             // team play: core team 0 is lobby team 2
 	bool team_turn_mine{ false };           // team play: it is our team's turn
 	// Team play hand view: 0 = my hand, 1..n-1 = a teammate's hand, n = all (n = duelists in my team)

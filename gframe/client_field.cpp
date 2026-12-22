@@ -948,21 +948,19 @@ void ClientField::GetCardDrawCoordinates(ClientCard* pcard, irr::core::vector3df
 		};
 		auto count = hand[controler].size();
 		// Team play: only shown cards take a slot. Duelist 0's cards come first, then duelist 1's,
-		// so with both hands shown each hand is its own group.
+		// then duelist 2's, so with every hand shown each hand is its own group.
 		size_t hand_slot = sequence;
 		if(mainGame->dInfo.duel_params & DUEL_TEAM_PLAY) {
-			size_t shown = 0, first_count = 0, before = 0;
+			size_t shown = 0, before = 0;
 			for(auto* hcard : hand[controler]) {
 				if(!IsHandCardShown(hcard))
 					continue;
 				++shown;
-				if(hcard->duelist == 0)
-					++first_count;
-				if(hcard != pcard && hcard->duelist == pcard->duelist && hcard->sequence < pcard->sequence)
+				if(hcard->duelist < pcard->duelist || (hcard->duelist == pcard->duelist && hcard->sequence < pcard->sequence))
 					++before;
 			}
 			count = std::max<size_t>(shown, 1);
-			hand_slot = (pcard->duelist == 0) ? before : first_count + before;
+			hand_slot = before;
 		}
 		const size_t max = (6 - gGameConfig->topdown_view - three_columns * 2);
 		const float xoff1 = (5.5f - 0.8f * count) / 2.0f + hand_slot * (gGameConfig->topdown_view ? 0.73f : 0.8f);

@@ -858,6 +858,7 @@ void DuelClient::HandleSTOCPacketLanAsync(const std::vector<uint8_t>& data) {
 		params &= ~DUEL_PSEUDO_SHUFFLE;
 		mainGame->dInfo.team1 = pkt.info.team1;
 		mainGame->dInfo.team2 = pkt.info.team2;
+		mainGame->dInfo.team_practice = pkt.info.team2 == 0;
 		mainGame->dInfo.best_of = pkt.info.best_of;
 		std::wstring str, strR, strL;
 		str.append(epro::format(L"{}{}\n", gDataManager->GetSysString(1226), gdeckManager->GetLFListName(pkt.info.lflist)));
@@ -1117,9 +1118,12 @@ void DuelClient::HandleSTOCPacketLanAsync(const std::vector<uint8_t>& data) {
 		for(; i < mainGame->dInfo.team1 + mainGame->dInfo.team2; i++) {
 			mainGame->dInfo.opponames.push_back(mainGame->stHostPrepDuelist[i]->getText());
 		}
-		// Team play practice: nobody on the other side
-		if(mainGame->dInfo.opponames.empty())
-			mainGame->dInfo.opponames.push_back(L"Practice");
+		// Team play practice: the host seats a stand-in on the empty side once the duel starts. Count it
+		// here too, or the opponent's name index (team2 - 1) would be -1.
+		if(mainGame->dInfo.team_practice) {
+			mainGame->dInfo.team2 = 1;
+			mainGame->dInfo.opponames = { L"Practice" };
+		}
 		if(selftype >= mainGame->dInfo.team1 + mainGame->dInfo.team2) {
 			mainGame->dInfo.player_type = 7;
 			mainGame->btnLeaveGame->setText(gDataManager->GetSysString(1350).data());

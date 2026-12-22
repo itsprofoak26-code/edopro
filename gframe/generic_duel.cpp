@@ -652,7 +652,7 @@ void GenericDuel::TPResult(DuelPlayer* dp, uint8_t tp) {
 	replay_stream.clear();
 	time_limit[0] = time_limit[1] = host_info.time_limit ? (host_info.time_limit + 5) : 0;
 	uint64_t opt = (((uint64_t)host_info.duel_flag_low) | ((uint64_t)host_info.duel_flag_high) << 32);
-	// Team play needs exactly 2 duelists per team and no relay
+	// Team play needs 1 to 3 duelists per team and no relay
 	team_play = (opt & DUEL_TEAM_PLAY) && !relay && !players.home.empty() && players.home.size() <= 3
 		&& !players.opposing.empty() && players.opposing.size() <= 3;
 	if(!team_play)
@@ -1508,6 +1508,16 @@ void GenericDuel::GetResponse(DuelPlayer* dp, void* pdata, uint32_t len) {
 void GenericDuel::EndDuel() {
 	if(!pduel)
 		return;
+	// Team play: a surrender can end the duel while a prompt is open. Forget it, or the takeover timer
+	// would send that prompt to a client whose field is already cleared, and crash it.
+	if(team_takeover_timer)
+		event_del(team_takeover_timer);
+	if(practice_timer)
+		event_del(practice_timer);
+	practice_answer.clear();
+	team_prompt_open = -1;
+	team_undo_pending = -1;
+	team_prompt_recipients.clear();
 	last_replay.EndRecord(0x1000);
 
 	//in case of remaining packets, e.g. MSG_WIN
@@ -1667,7 +1677,7 @@ void GenericDuel::TeamTakeoverTimer(evutil_socket_t, short, void* arg) {
 }
 // The prompt's owner did not answer in time: offer it to the rest of the team
 void GenericDuel::TeamTakeover() {
-	if(team_prompt_open < 0 || team_prompt_recipients.empty() || team_undo_pending >= 0)
+	if(!pduel || team_prompt_open < 0 || team_prompt_recipients.empty() || team_undo_pending >= 0)
 		return;
 	const uint8_t team = static_cast<uint8_t>(team_prompt_open);
 	for(auto& dueler : TeamOf(team)) {
