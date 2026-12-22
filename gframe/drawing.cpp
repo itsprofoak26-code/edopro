@@ -388,7 +388,7 @@ void Game::DrawCard(ClientCard* pcard) {
 		driver->setMaterial(matManager.mCard);
 		driver->drawVertexPrimitiveList(matManager.vCardBack, 4, matManager.iRectangle, 2);
 	}
-	if(ClientField::IsTeamPlay() && pcard->duelist < 2 && (pcard->location & (LOCATION_HAND | LOCATION_DECK | LOCATION_EXTRA))) {
+	if(ClientField::IsTeamPlay() && pcard->duelist < 3 && (pcard->location & (LOCATION_HAND | LOCATION_DECK | LOCATION_EXTRA))) {
 		// Team play: whose hand/Deck/Extra Deck the card is in (red = duelist 1, blue = duelist 2)
 		const bool front = (pcard->location == LOCATION_HAND && pcard->code) || (pcard->position & POS_FACEUP);
 		DrawSelectionLine(front ? matManager.vCardOutline : matManager.vCardOutliner, false, 2, irr::video::SColor(ClientField::TeamColor(pcard->duelist)));
@@ -485,12 +485,12 @@ void Game::DrawMisc() {
 	};
 
 	// Team play: one glow per duelist pile, at that pile's position and height
-	auto drawact_piles = [&](const irr::video::S3DVertex* zone, const std::vector<ClientCard*>& pile, const bool (&act)[2]) {
-		for(uint8_t d = 0; d < 2; ++d) {
+	auto drawact_piles = [&](const irr::video::S3DVertex* zone, const std::vector<ClientCard*>& pile, const bool (&act)[3]) {
+		for(uint8_t d = 0; d < 3; ++d) {
 			if(!act[d])
 				continue;
 			irr::video::S3DVertex quad[4];
-			const float dx = d == 1 ? ClientField::TeamPileShift(zone[0].Pos.X, zone[1].Pos.X) : 0.0f;
+			const float dx = d * ClientField::TeamPileShift(zone[0].Pos.X, zone[1].Pos.X);
 			for(int i = 0; i < 4; ++i) {
 				quad[i] = zone[i];
 				quad[i].Pos.X += dx;
@@ -664,10 +664,10 @@ void Game::DrawMisc() {
 				DrawPendScale(pcard);
 		}
 		if(ClientField::IsTeamPlay()) {
-			// One count per duelist pile; duelist 1's pile sits one card further out
-			for(uint8_t d = 0; d < 2; ++d) {
+			// One count per duelist pile; each further duelist's pile sits one card further out
+			for(uint8_t d = 0; d < 3; ++d) {
 				auto shifted = [d](const irr::video::S3DVertex* zone, irr::video::S3DVertex* out) {
-					const float dx = d == 1 ? ClientField::TeamPileShift(zone[0].Pos.X, zone[1].Pos.X) : 0.0f;
+					const float dx = d * ClientField::TeamPileShift(zone[0].Pos.X, zone[1].Pos.X);
 					for(int i = 0; i < 4; ++i) {
 						out[i] = zone[i];
 						out[i].Pos.X += dx;

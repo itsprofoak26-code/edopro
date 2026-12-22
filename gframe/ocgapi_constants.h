@@ -362,11 +362,15 @@
 
 /* Player Constants */
 #define PLAYER_NONE 2
-/* Team play duelist choice: option/hint descriptions are system strings
-   TEAM_DUELIST_DESC + team*2 + duelist ("Red/Blue: <name>"),
-   TEAM_DUELIST_DESC + 4 ("choose your duelist") and + 5 ("choose an opposing duelist").
+/* Team play duelist choice (up to 3 duelists per team): option/hint descriptions are system strings
+   TEAM_DUELIST_DESC + team*3 + duelist (the duelist's name),
+   TEAM_DUELIST_DESC + 6 ("choose your duelist") and + 7 ("choose an opposing duelist").
    Clients fill these strings with the duelists' names. */
 #define TEAM_DUELIST_DESC 0xFFF00
+#define TEAM_MAX_DUELISTS 3
+#define TEAM_DUELIST_OPTION(team, duelist) (TEAM_DUELIST_DESC + (team) * 3 + (duelist))
+#define TEAM_DUELIST_ASK_OWN (TEAM_DUELIST_DESC + 6)
+#define TEAM_DUELIST_ASK_OPPOSING (TEAM_DUELIST_DESC + 7)
 #define DUELIST_ANY 0xff /* team play: no specific duelist requested */
 #define PLAYER_ALL  3
 

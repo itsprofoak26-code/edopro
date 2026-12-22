@@ -183,8 +183,9 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
 				break;
 			}
 			case BUTTON_HAND_VIEW: {
-				// Team play: cycle my hand -> partner's hand -> both
-				mainGame->dInfo.team_hand_view = (mainGame->dInfo.team_hand_view + 1) % 3;
+				// Team play: cycle my hand -> each teammate's hand -> everyone's
+				const uint8_t size = mainGame->dInfo.team_sizes[mainGame->LocalPlayer(0) & 1];
+				mainGame->dInfo.team_hand_view = static_cast<uint8_t>((mainGame->dInfo.team_hand_view + 1) % (size + 1));
 				mainGame->UpdateHandViewButton();
 				mainGame->dField.RefreshAllCards();
 				break;
@@ -2541,15 +2542,17 @@ void ClientField::GetHoverField(const irr::core::vector2d<irr::s32>& mouse) {
 		hovered_location = 0;
 		if(IsTeamPlay()) {
 			for(uint8_t p = 0; p < 2; ++p) {
-				const auto* zone = matManager.getExtra()[p];
-				const float dx = TeamPileShift(zone[0].Pos.X, zone[1].Pos.X);
-				const float x0 = std::min(zone[0].Pos.X, zone[1].Pos.X) + dx, x1 = std::max(zone[0].Pos.X, zone[1].Pos.X) + dx;
-				const float y0 = std::min(zone[0].Pos.Y, zone[2].Pos.Y), y1 = std::max(zone[0].Pos.Y, zone[2].Pos.Y);
-				if(boardx >= x0 && boardx <= x1 && boardy >= y0 && boardy <= y1) {
-					hovered_controler = p;
-					hovered_location = LOCATION_EXTRA;
-					hovered_pile_duelist = 1;
-					return;
+				for(uint8_t d = 1; d < 3; ++d) {
+					const auto* zone = matManager.getExtra()[p];
+					const float dx = d * TeamPileShift(zone[0].Pos.X, zone[1].Pos.X);
+					const float x0 = std::min(zone[0].Pos.X, zone[1].Pos.X) + dx, x1 = std::max(zone[0].Pos.X, zone[1].Pos.X) + dx;
+					const float y0 = std::min(zone[0].Pos.Y, zone[2].Pos.Y), y1 = std::max(zone[0].Pos.Y, zone[2].Pos.Y);
+					if(boardx >= x0 && boardx <= x1 && boardy >= y0 && boardy <= y1) {
+						hovered_controler = p;
+						hovered_location = LOCATION_EXTRA;
+						hovered_pile_duelist = d;
+						return;
+					}
 				}
 			}
 		}

@@ -194,6 +194,25 @@ protected:
 	// Team play: duelists told their prompt was taken, until they confirm with CTOS_TEAM_SYNC.
 	// Any answer they sent before that confirmation is stale and must be dropped.
 	std::set<DuelPlayer*> awaiting_team_sync;
+	// Team play practice (no opponents): a stand-in with no Deck and no connection fills the empty
+	// team, so the duel runs as usual. The server passes its turns (action menus, chain windows) and
+	// gives any other choice it would make to the practising team.
+	DuelPlayer practice_bot;
+	bool practice{ false };
+	std::vector<uint8_t> practice_answer;
+	event* practice_timer{ nullptr };
+	int8_t PracticeTeam();
+	void PracticeBotReady();
+	void PracticeRespond(uint8_t team, const CoreUtils::Packet& packet);
+	static void PracticeTimer(evutil_socket_t fd, short events, void* arg);
+	// Send "go first or second?": to the chooser, or in practice to everyone in the practising team
+	void SendSelectTP(DuelPlayer* chooser);
+	static bool IsIn(std::vector<duelist>& team, DuelPlayer* dp) {
+		for(auto& dueler : team)
+			if(dueler.player == dp)
+				return true;
+		return false;
+	}
 	std::vector<duelist>& TeamOf(uint8_t team) { return team == 0 ? players.home : players.opposing; }
 	int best_of;
 	uint32_t match_kill;

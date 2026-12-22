@@ -88,11 +88,12 @@ struct DuelInfo {
 	uint64_t duel_params;
 	// Team play: this client's duelist index in its team (0xff = not a team-play duelist, e.g. observer)
 	uint8_t team_duelist{ 0xff };
-	std::wstring team_names[2][2];          // team play: names by core team and duelist
+	std::wstring team_names[2][3];          // team play: names by core team and duelist
+	uint8_t team_sizes[2]{ 2, 2 };          // team play: duelists per core team (0 = empty practice team)
 	uint8_t team_actor[2]{ 0xff, 0xff };    // team play: last teammate who answered, per core team
 	bool team_swapped{ false };             // team play: core team 0 is lobby team 2
 	bool team_turn_mine{ false };           // team play: it is our team's turn
-	// Team play hand view: 0 = my hand, 1 = partner's hand, 2 = both
+	// Team play hand view: 0 = my hand, 1..n-1 = a teammate's hand, n = all (n = duelists in my team)
 	uint8_t team_hand_view{ 0 };
 	int turn;
 	uint8_t curMsg;
@@ -551,6 +552,8 @@ public:
 	void DrawBackImage(irr::video::ITexture* texture, bool resized);
 	// Team play: refresh the hand-view toggle label and visibility
 	void UpdateHandViewButton();
+	// Team play: the teammate whose hand the Hand button shows (views 1..n-1)
+	uint8_t TeamHandViewDuelist() const;
 	// Team play: compact button column so every button fits above the card text
 	void ApplyTeamButtonLayout(bool compact);
 	void ShowElement(irr::gui::IGUIElement* element, int autoframe = 0);

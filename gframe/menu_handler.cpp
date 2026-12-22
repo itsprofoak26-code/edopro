@@ -878,7 +878,8 @@ bool MenuHandler::OnEvent(const irr::SEvent& event) {
 			}
 			case EDITBOX_TEAM_COUNT: {
 				auto elem = static_cast<irr::gui::IGUIEditBox*>(event.GUIEvent.Caller);
-				auto min = (elem == mainGame->ebOnlineTeam1 || elem == mainGame->ebOnlineTeam2) ? L"0" : L"1";
+				// The second team may be empty: team play practice (the server allows it only for team play)
+				auto min = (elem == mainGame->ebOnlineTeam1 || elem == mainGame->ebOnlineTeam2 || elem == mainGame->ebTeam2) ? L"0" : L"1";
 				auto text = elem->getText();
 				auto len = wcslen(text);
 				if(len < 1)

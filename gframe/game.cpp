@@ -4052,13 +4052,33 @@ void Game::ApplyLocale(size_t index, bool forced) {
 		gGameConfig->locale = EPRO_TEXT("en");
 	ReloadElementsStrings();
 }
+uint8_t Game::TeamHandViewDuelist() const {
+	// The n-th teammate other than me
+	uint8_t seen = 0;
+	for(uint8_t d = 0; d < 3; ++d) {
+		if(d == dInfo.team_duelist)
+			continue;
+		if(++seen == dInfo.team_hand_view)
+			return d;
+	}
+	return 0xff;
+}
 void Game::UpdateHandViewButton() {
-	static constexpr const wchar_t* labels[] = { L"Hand: Mine", L"Hand: Partner", L"Hand: Both" };
-	btnHandView->setText(labels[dInfo.team_hand_view % 3]);
-	const bool team_duelist = dInfo.team_duelist < 2 && (dInfo.duel_params & DUEL_TEAM_PLAY) && !dInfo.isReplay;
-	btnHandView->setVisible(team_duelist);
+	const uint8_t my_team = LocalPlayer(0) & 1;
+	const uint8_t size = dInfo.team_sizes[my_team];
+	if(dInfo.team_hand_view == 0)
+		btnHandView->setText(L"Hand: Mine");
+	else if(dInfo.team_hand_view >= size)
+		btnHandView->setText(size > 2 ? L"Hand: All" : L"Hand: Both");
+	else {
+		const auto& name = dInfo.team_names[my_team][TeamHandViewDuelist() % 3];
+		btnHandView->setText(size == 2 || name.empty() ? std::wstring(L"Hand: Partner").data() : epro::format(L"Hand: {}", name).data());
+	}
+	const bool team_duelist = dInfo.team_duelist < 3 && (dInfo.duel_params & DUEL_TEAM_PLAY) && !dInfo.isReplay;
+	const bool has_teammates = team_duelist && size > 1;
+	btnHandView->setVisible(has_teammates);
 	btnPartnerPrompts->setText(gGameConfig->teamplayPartnerPrompts ? L"Partner: ON" : L"Partner: OFF");
-	btnPartnerPrompts->setVisible(team_duelist);
+	btnPartnerPrompts->setVisible(has_teammates);
 	btnTeamUndo->setVisible(team_duelist && dInfo.team_turn_mine);
 	ApplyTeamButtonLayout(team_duelist);
 }
