@@ -108,10 +108,18 @@ public:
 	void RefreshAllCards();
 	// Team play: whether a hand card is shown under this client's hand view toggle
 	bool IsHandCardShown(const ClientCard* pcard) const;
-	// Team play: Deck/Extra Deck are drawn as one pile per duelist. Duelist 0 (red) uses the zone,
-	// duelist 1 (blue) sits one card further out, away from the middle of the field.
+	// Team play: every duelist has a Deck and Extra Deck, but the board shows one pile per team, in
+	// the usual zone: our own for our team, the first duelist's for a team we are not in. Clicking it
+	// lists the team's players, to open any of theirs.
 	static bool IsTeamPlay();
-	static float TeamPileShift(float zone_left, float zone_right);
+	static uint8_t BoardDuelist(uint8_t controler);
+	// Whether a Deck/Extra Deck card is drawn: the board pile, and any card being revealed or moved
+	static bool IsPileCardShown(const ClientCard* pcard);
+	static std::wstring TeamPlayerName(uint8_t controler, uint8_t duelist);
+	// "15 / 12 / 15": each duelist's count, in player order (face-up cards in brackets)
+	static std::wstring TeamPileLabel(const std::vector<ClientCard*>& pile);
+	void ClickTeamPile(int x, int y);
+	void OpenTeamPile(uint8_t duelist, bool picked);
 	static uint32_t TeamColor(uint8_t duelist); // ARGB
 	static size_t TeamPileCount(const std::vector<ClientCard*>& pile, uint8_t duelist, bool faceup_only = false);
 	void RefreshHandHitboxes();
@@ -137,9 +145,9 @@ public:
 	uint32_t hovered_sequence;
 	// Team play: which duelist's Deck/Extra Deck pile is hovered / was clicked (0xff: not a team pile)
 	uint8_t hovered_pile_duelist{ 0xff };
-	// Team play: which duelist's Deck/Extra Deck pile holds an activatable card (for the glow)
-	bool deck_act_pile[2][3]{};
-	bool extra_act_pile[2][3]{};
+	// Team play: the player list opened from a pile: whose pile each button opens, and where it was clicked
+	uint8_t pile_menu_duelist[3]{};
+	irr::core::vector2di pile_menu_pos;
 	uint8_t command_pile_duelist{ 0xff };
 	static bool InPile(const ClientCard* pcard, uint8_t pile);
 	uint8_t command_controler;

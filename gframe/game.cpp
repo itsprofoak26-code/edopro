@@ -549,6 +549,10 @@ void Game::Initialize() {
 	defaultStrings.emplace_back(btnOperation, 1161);
 	btnReset = env->addButton(Scale(1, 190, 99, 210), wCmdMenu, BUTTON_CMD_RESET, gDataManager->GetSysString(1162).data());
 	defaultStrings.emplace_back(btnReset, 1162);
+	for(int i = 0; i < 3; ++i) {
+		btnPilePick[i] = env->addButton(Scale(1, 1, 179, 21), wCmdMenu, BUTTON_CMD_PILE_1 + i, L"");
+		btnPilePick[i]->setVisible(false);
+	}
 	//deck edit
 	wDeckEdit = AlignElementWithParent(env->addStaticText(L"", Scale(309, 8, 605, 130), true, false, 0, -1, true));
 	wDeckEdit->setVisible(false);

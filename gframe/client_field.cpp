@@ -35,11 +35,9 @@ ClientField::ClientField() {
 	selectable_field = 0;
 	selected_field = 0;
 	deck_act[0] = deck_act[1] = false;
-	std::memset(deck_act_pile, 0, sizeof(deck_act_pile));
 	grave_act[0] = grave_act[1] = false;
 	remove_act[0] = remove_act[1] = false;
 	extra_act[0] = extra_act[1] = false;
-	std::memset(extra_act_pile, 0, sizeof(extra_act_pile));
 	pzone_act[0] = pzone_act[1] = false;
 	conti_act = false;
 	deck_reversed = false;
@@ -104,11 +102,9 @@ void ClientField::Clear() {
 	selectable_field = 0;
 	selected_field = 0;
 	deck_act[0] = deck_act[1] = false;
-	std::memset(deck_act_pile, 0, sizeof(deck_act_pile));
 	grave_act[0] = grave_act[1] = false;
 	remove_act[0] = remove_act[1] = false;
 	extra_act[0] = extra_act[1] = false;
-	std::memset(extra_act_pile, 0, sizeof(extra_act_pile));
 	pzone_act[0] = pzone_act[1] = false;
 	conti_act = false;
 	conti_selecting = false;
@@ -346,11 +342,9 @@ void ClientField::ClearCommandFlag() {
 	ClearFlag(attackable_cards);
 	conti_cards.clear();
 	deck_act[0] = deck_act[1] = false;
-	std::memset(deck_act_pile, 0, sizeof(deck_act_pile));
 	grave_act[0] = grave_act[1] = false;
 	remove_act[0] = remove_act[1] = false;
 	extra_act[0] = extra_act[1] = false;
-	std::memset(extra_act_pile, 0, sizeof(extra_act_pile));
 	pzone_act[0] = pzone_act[1] = false;
 	conti_act = false;
 }
@@ -369,11 +363,9 @@ void ClientField::ClearChainSelect() {
 	}
 	conti_cards.clear();
 	deck_act[0] = deck_act[1] = false;
-	std::memset(deck_act_pile, 0, sizeof(deck_act_pile));
 	grave_act[0] = grave_act[1] = false;
 	remove_act[0] = remove_act[1] = false;
 	extra_act[0] = extra_act[1] = false;
-	std::memset(extra_act_pile, 0, sizeof(extra_act_pile));
 	pzone_act[0] = pzone_act[1] = false;
 	conti_act = false;
 }
@@ -689,14 +681,55 @@ void ClientField::ReplaySwap() {
 	disabled_field = (disabled_field >> 16) | (disabled_field << 16);
 }
 bool ClientField::InPile(const ClientCard* pcard, uint8_t pile) {
-	return pile > 1 || pcard->duelist == pile;
+	return pile > 2 || pcard->duelist == pile;
 }
 bool ClientField::IsTeamPlay() {
 	return (mainGame->dInfo.duel_params & DUEL_TEAM_PLAY) != 0;
 }
-float ClientField::TeamPileShift(float zone_left, float zone_right) {
-	const float centre = (zone_left + zone_right) / 2;
-	return centre < 4.0f ? -0.9f : 0.9f;
+uint8_t ClientField::BoardDuelist(uint8_t controler) {
+	const auto& info = mainGame->dInfo;
+	return (controler == 0 && info.team_duelist < 3 && !info.isReplay) ? info.team_duelist : 0;
+}
+bool ClientField::IsPileCardShown(const ClientCard* pcard) {
+	if(!IsTeamPlay() || pcard->duelist > 2 || pcard->is_moving || pcard->aniFrame > 0 || pcard->duelist == BoardDuelist(pcard->controler))
+		return true;
+	// Someone else's card, held beside the pile while it is revealed
+	const auto& zone = pcard->location == LOCATION_DECK ? matManager.getDeck()[pcard->controler] : matManager.getExtra()[pcard->controler];
+	return std::abs(pcard->curPos.X - (zone[0].Pos.X + zone[1].Pos.X) / 2) > 0.3f
+		|| std::abs(pcard->curPos.Y - (zone[0].Pos.Y + zone[2].Pos.Y) / 2) > 0.3f;
+}
+std::wstring ClientField::TeamPlayerName(uint8_t controler, uint8_t duelist) {
+	const auto& info = mainGame->dInfo;
+	std::wstring name;
+	if(info.isReplay) {
+		const auto& names = ((controler == 0) == info.isTeam1) ? info.selfnames : info.opponames;
+		if(duelist < names.size())
+			name = names[duelist];
+	} else if(controler == 0 && duelist == info.team_duelist)
+		return L"You";
+	else if(duelist < 3)
+		name = info.team_names[mainGame->LocalPlayer(controler) & 1][duelist];
+	return name.empty() ? epro::format(L"Player {}", duelist + 1) : name;
+}
+std::wstring ClientField::TeamPileLabel(const std::vector<ClientCard*>& pile) {
+	uint8_t last = 0;
+	for(const auto* pcard : pile)
+		if(pcard && pcard->duelist < 3)
+			last = std::max(last, pcard->duelist);
+	// Keep a player's place when their pile runs out
+	if(!pile.empty() && !mainGame->dInfo.isReplay) {
+		const auto size = mainGame->dInfo.team_sizes[mainGame->LocalPlayer(pile.front()->controler) & 1];
+		if(size > 0 && size <= 3)
+			last = std::max<uint8_t>(last, size - 1);
+	}
+	std::wstring label;
+	for(uint8_t d = 0; d <= last; ++d) {
+		const auto faceup = pile.empty() || pile.front()->location != LOCATION_EXTRA ? 0 : TeamPileCount(pile, d, true);
+		if(d)
+			label += L" / ";
+		label += faceup ? epro::format(L"{}({})", TeamPileCount(pile, d), faceup) : epro::format(L"{}", TeamPileCount(pile, d));
+	}
+	return label;
 }
 uint32_t ClientField::TeamColor(uint8_t duelist) {
 	return duelist == 0 ? 0xffe03a3a : duelist == 1 ? 0xff3a78f0 : 0xff3ab04a;
@@ -897,11 +930,8 @@ void ClientField::GetCardDrawCoordinates(ClientCard* pcard, irr::core::vector3df
 			if(location == LOCATION_MZONE && pcard->position & POS_DEFENSE)
 				r->Y = irr::core::PI + 0.001f;
 		}
-		// Team play: Deck/Extra Deck cards stack in their duelist's pile; duelist 1's pile sits
-		// one card further out
+		// Team play: Deck/Extra Deck cards stack by duelist (only one duelist's pile is drawn)
 		const bool team_pile = IsTeamPlay() && (location & (LOCATION_DECK | LOCATION_EXTRA)) && pcard->duelist < 3;
-		if(team_pile && pcard->duelist > 0)
-			t->X += pcard->duelist * TeamPileShift(pos[0].Pos.X, pos[1].Pos.X);
 		switch(location) {
 			case LOCATION_DECK:
 			case LOCATION_GRAVE:

@@ -428,7 +428,7 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
 					switch(command_location) {
 					case LOCATION_DECK: {
 						for(size_t i = 0; i < deck[command_controler].size(); ++i)
-							if(deck[command_controler][i]->cmdFlag & COMMAND_ACTIVATE)
+							if(InPile(deck[command_controler][i], command_pile_duelist) && (deck[command_controler][i]->cmdFlag & COMMAND_ACTIVATE))
 								selectable_cards.push_back(deck[command_controler][i]);
 						break;
 					}
@@ -503,7 +503,7 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
 					switch(command_location) {
 					case LOCATION_DECK: {
 						for(size_t i = 0; i < deck[command_controler].size(); ++i)
-							if(deck[command_controler][i]->cmdFlag & COMMAND_SPSUMMON)
+							if(InPile(deck[command_controler][i], command_pile_duelist) && (deck[command_controler][i]->cmdFlag & COMMAND_SPSUMMON))
 								selectable_cards.push_back(deck[command_controler][i]);
 						break;
 					}
@@ -584,6 +584,13 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
 						break;
 					}
 				}
+				break;
+			}
+			case BUTTON_CMD_PILE_1:
+			case BUTTON_CMD_PILE_2:
+			case BUTTON_CMD_PILE_3: {
+				mainGame->wCmdMenu->setVisible(false);
+				OpenTeamPile(pile_menu_duelist[id - BUTTON_CMD_PILE_1], true);
 				break;
 			}
 			case BUTTON_CMD_SHOWLIST: {
@@ -1183,6 +1190,10 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
 			if(hovered_location & 0xe)
 				clicked_card = GetCard(hovered_controler, hovered_location, hovered_sequence);
 			else clicked_card = 0;
+			if(IsTeamPlay() && (hovered_location == LOCATION_DECK || hovered_location == LOCATION_EXTRA)) {
+				ClickTeamPile(x, y);
+				break;
+			}
 			if(mainGame->dInfo.isReplay) {
 				if(mainGame->wCardSelect->isVisible())
 					break;
@@ -1594,8 +1605,12 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
 						}
 					}
 				} else if(hovered_location == LOCATION_DECK) {
-					if(deck[hovered_controler].size())
-						mcard = deck[hovered_controler].back();
+					for(auto it = deck[hovered_controler].rbegin(); it != deck[hovered_controler].rend(); ++it) {
+						if(InPile(*it, hovered_pile_duelist)) {
+							mcard = *it;
+							break;
+						}
+					}
 				} else if(hovered_location == LOCATION_SKILL) {
 					mcard = skills[hovered_controler];
 				} else {
@@ -2540,27 +2555,10 @@ void ClientField::GetHoverField(const irr::core::vector2d<irr::s32>& mouse) {
 		const auto& boardx = coords.X;
 		const auto& boardy = coords.Y;
 		hovered_location = 0;
-		if(IsTeamPlay()) {
-			for(uint8_t p = 0; p < 2; ++p) {
-				for(uint8_t d = 1; d < 3; ++d) {
-					const auto* zone = matManager.getExtra()[p];
-					const float dx = d * TeamPileShift(zone[0].Pos.X, zone[1].Pos.X);
-					const float x0 = std::min(zone[0].Pos.X, zone[1].Pos.X) + dx, x1 = std::max(zone[0].Pos.X, zone[1].Pos.X) + dx;
-					const float y0 = std::min(zone[0].Pos.Y, zone[2].Pos.Y), y1 = std::max(zone[0].Pos.Y, zone[2].Pos.Y);
-					if(boardx >= x0 && boardx <= x1 && boardy >= y0 && boardy <= y1) {
-						hovered_controler = p;
-						hovered_location = LOCATION_EXTRA;
-						hovered_pile_duelist = d;
-						return;
-					}
-				}
-			}
-		}
 		if(boardx >= matManager.getExtra()[0][0].Pos.X && boardx <= matManager.getExtra()[0][1].Pos.X) {
 			if(boardy >= matManager.getExtra()[0][0].Pos.Y && boardy <= matManager.getExtra()[0][2].Pos.Y) {
 				hovered_controler = 0;
 				hovered_location = LOCATION_EXTRA;
-				hovered_pile_duelist = IsTeamPlay() ? 0 : 0xff;
 			} else if(boardy >= matManager.getSzone()[0][5][0].Pos.Y && boardy <= matManager.getSzone()[0][5][2].Pos.Y) {//field
 				hovered_controler = 0;
 				hovered_location = LOCATION_SZONE;
@@ -2635,7 +2633,6 @@ void ClientField::GetHoverField(const irr::core::vector2d<irr::s32>& mouse) {
 			} else if(boardy >= matManager.getExtra()[1][2].Pos.Y && boardy <= matManager.getExtra()[1][0].Pos.Y) {
 				hovered_controler = 1;
 				hovered_location = LOCATION_EXTRA;
-				hovered_pile_duelist = IsTeamPlay() ? 0 : 0xff;
 			} else if(not_separate_pzones && boardy >= matManager.getSkill()[1][2].Pos.Y && boardy <= matManager.getSkill()[1][0].Pos.Y) {
 				hovered_controler = 1;
 				hovered_location = LOCATION_SKILL;
@@ -2706,12 +2703,120 @@ void ClientField::GetHoverField(const irr::core::vector2d<irr::s32>& mouse) {
 			}
 		}
 	}
+	// Team play: the board pile belongs to one duelist
+	if(IsTeamPlay() && (hovered_location == LOCATION_DECK || hovered_location == LOCATION_EXTRA))
+		hovered_pile_duelist = BoardDuelist(hovered_controler);
+}
+// Team play: a click on a team's Deck or Extra Deck. With more than one player to choose from it lists
+// them; otherwise it goes straight to that player's pile.
+void ClientField::ClickTeamPile(int x, int y) {
+	const auto& info = mainGame->dInfo;
+	const bool watching = info.isReplay || info.player_type == 7;
+	const bool is_deck = hovered_location == LOCATION_DECK;
+	const bool can_act = info.curMsg == MSG_SELECT_BATTLECMD || info.curMsg == MSG_SELECT_IDLECMD || info.curMsg == MSG_SELECT_CHAIN;
+	if(watching) {
+		// Decks can only be looked through in replays
+		if(mainGame->wCardSelect->isVisible() || (is_deck && !info.isReplay))
+			return;
+	} else if(!can_act && (is_deck || info.curMsg != MSG_WAITING))
+		return;
+	const auto& pile = is_deck ? deck[hovered_controler] : extra[hovered_controler];
+	const uint8_t board = BoardDuelist(hovered_controler);
+	int count = 0;
+	std::wstring labels[3];
+	for(uint8_t i = 0; i < 3; ++i) {
+		// The pile on the board first, then the others in player order
+		const uint8_t d = i == 0 ? board : (i <= board ? i - 1 : i);
+		int flags = 0;
+		if(can_act && !watching)
+			for(const auto* pcard : pile)
+				if(pcard->duelist == d)
+					flags |= pcard->cmdFlag;
+		const auto cards = TeamPileCount(pile, d);
+		// A Deck that can't be looked through is only worth opening to use a card in it
+		if(!cards || (is_deck && !info.isReplay && !flags))
+			continue;
+		pile_menu_duelist[count] = d;
+		labels[count++] = epro::format(L"{}{} ({})", flags ? L"\u2605 " : L"", TeamPlayerName(hovered_controler, d), cards);
+	}
+	if(!count)
+		return;
+	command_controler = hovered_controler;
+	command_location = hovered_location;
+	command_sequence = hovered_sequence;
+	pile_menu_pos.set(x, y);
+	if(count == 1) {
+		OpenTeamPile(pile_menu_duelist[0], false);
+		return;
+	}
+	for(auto* button : { mainGame->btnActivate, mainGame->btnSummon, mainGame->btnSPSummon, mainGame->btnMSet, mainGame->btnSSet,
+	                     mainGame->btnRepos, mainGame->btnAttack, mainGame->btnShowList, mainGame->btnOperation, mainGame->btnReset })
+		button->setVisible(false);
+	int height = mainGame->Scale(1);
+	for(int i = 0; i < 3; ++i) {
+		mainGame->btnPilePick[i]->setVisible(i < count);
+		if(i >= count)
+			continue;
+		mainGame->btnPilePick[i]->setText(labels[i].data());
+		mainGame->btnPilePick[i]->setRelativePosition(irr::core::vector2di(1, height));
+		height += mainGame->Scale(21);
+	}
+	// Above the click like the other menus, but always inside the window
+	const auto mouse = mainGame->Resize(x, y);
+	const auto screen = mainGame->env->getRootGUIElement()->getAbsolutePosition();
+	const int width = mainGame->Scale(180);
+	const int left = std::max(0, std::min(mouse.X - mainGame->Scale(20), screen.getWidth() - width));
+	const int top = std::max(0, mouse.Y - mainGame->Scale(20) - height);
+	panel = mainGame->wCmdMenu;
+	mainGame->wCmdMenu->setRelativePosition(irr::core::recti(left, top, left + width, top + height));
+	mainGame->wCmdMenu->setVisible(true);
+}
+// Team play: open one player's Deck or Extra Deck. Chosen from the list (picked) it shows the cards at
+// once, unless there is also something to activate or Summon.
+void ClientField::OpenTeamPile(uint8_t duelist, bool picked) {
+	const auto& info = mainGame->dInfo;
+	const bool watching = info.isReplay || info.player_type == 7;
+	const bool can_act = !watching && (info.curMsg == MSG_SELECT_BATTLECMD || info.curMsg == MSG_SELECT_IDLECMD || info.curMsg == MSG_SELECT_CHAIN);
+	const bool is_deck = command_location == LOCATION_DECK;
+	// The prompt may have changed while the list was open
+	if(!watching && !can_act && info.curMsg != MSG_WAITING)
+		return;
+	command_pile_duelist = duelist;
+	const auto& pile = is_deck ? deck[command_controler] : extra[command_controler];
+	if(!watching) {
+		int flags = is_deck ? 0 : COMMAND_LIST;
+		if(can_act) {
+			for(const auto* pcard : pile)
+				if(InPile(pcard, duelist))
+					flags |= pcard->cmdFlag;
+			list_command = 1;
+		}
+		if(!picked || flags != COMMAND_LIST) {
+			ShowMenu(flags, pile_menu_pos.X, pile_menu_pos.Y);
+			return;
+		}
+	}
+	selectable_cards.clear();
+	for(auto it = pile.rbegin(); it != pile.rend(); ++it)
+		if(InPile(*it, duelist))
+			selectable_cards.push_back(*it);
+	if(selectable_cards.empty())
+		return;
+	mainGame->wCardSelect->setText(epro::format(L"{}({}) - {}", gDataManager->GetSysString(is_deck ? 1000 : 1006), selectable_cards.size(),
+		TeamPlayerName(command_controler, duelist)).data());
+	if(!watching) {
+		list_command = COMMAND_LIST;
+		std::sort(selectable_cards.begin(), selectable_cards.end(), ClientCard::client_card_sort);
+	}
+	ShowSelectCard(true);
 }
 void ClientField::ShowMenu(int flag, int x, int y) {
 	if(!flag) {
 		mainGame->wCmdMenu->setVisible(false);
 		return;
 	}
+	for(auto* button : mainGame->btnPilePick)
+		button->setVisible(false);
 	int height = mainGame->Scale(1);
 	auto increase = mainGame->Scale(21);
 	if(flag & COMMAND_ACTIVATE) {

@@ -335,7 +335,8 @@ void Game::DrawCards() {
 			if(pcard)
 				DrawCard(pcard);
 		for(auto& pcard : dField.deck[p])
-			DrawCard(pcard);
+			if(ClientField::IsPileCardShown(pcard))
+				DrawCard(pcard);
 		for(auto& pcard : dField.hand[p])
 			if(dField.IsHandCardShown(pcard))
 				DrawCard(pcard);
@@ -344,7 +345,8 @@ void Game::DrawCards() {
 		for(auto& pcard : dField.remove[p])
 			DrawCard(pcard);
 		for(auto& pcard : dField.extra[p])
-			DrawCard(pcard);
+			if(ClientField::IsPileCardShown(pcard))
+				DrawCard(pcard);
 		if(dField.skills[p])
 			DrawCard(dField.skills[p]);
 	}
@@ -484,24 +486,14 @@ void Game::DrawMisc() {
 		driver->drawVertexPrimitiveList(matManager.vActivate, 4, matManager.iRectangle, 2);
 	};
 
-	// Team play: one glow per duelist pile, at that pile's position and height
-	auto drawact_piles = [&](const irr::video::S3DVertex* zone, const std::vector<ClientCard*>& pile, const bool (&act)[3]) {
-		for(uint8_t d = 0; d < 3; ++d) {
-			if(!act[d])
-				continue;
-			irr::video::S3DVertex quad[4];
-			const float dx = d * ClientField::TeamPileShift(zone[0].Pos.X, zone[1].Pos.X);
-			for(int i = 0; i < 4; ++i) {
-				quad[i] = zone[i];
-				quad[i].Pos.X += dx;
-			}
-			drawact(quad, ClientField::TeamPileCount(pile, d) * 0.01f + 0.02f);
-		}
-	};
 	for(int p = 0; p < 2; p++) {
 		if(ClientField::IsTeamPlay()) {
-			drawact_piles(matManager.getDeck()[p], dField.deck[p], dField.deck_act_pile[p]);
-			drawact_piles(matManager.getExtra()[p], dField.extra[p], dField.extra_act_pile[p]);
+			// One pile per team is drawn; it glows if any teammate's pile has something to use
+			const auto board = ClientField::BoardDuelist(p);
+			if(dField.deck_act[p])
+				drawact(matManager.getDeck()[p], ClientField::TeamPileCount(dField.deck[p], board) * 0.01f + 0.02f);
+			if(dField.extra_act[p])
+				drawact(matManager.getExtra()[p], ClientField::TeamPileCount(dField.extra[p], board) * 0.01f + 0.02f);
 			// the GY and banished zones are shared: unchanged
 			if(dField.grave_act[p])
 				drawact(matManager.getGrave()[p], dField.grave[p].size() * 0.01f + 0.02f);
@@ -664,29 +656,11 @@ void Game::DrawMisc() {
 				DrawPendScale(pcard);
 		}
 		if(ClientField::IsTeamPlay()) {
-			// One count per duelist pile; each further duelist's pile sits one card further out
-			for(uint8_t d = 0; d < 3; ++d) {
-				auto shifted = [d](const irr::video::S3DVertex* zone, irr::video::S3DVertex* out) {
-					const float dx = d * ClientField::TeamPileShift(zone[0].Pos.X, zone[1].Pos.X);
-					for(int i = 0; i < 4; ++i) {
-						out[i] = zone[i];
-						out[i].Pos.X += dx;
-					}
-				};
-				irr::video::S3DVertex quad[4];
-				const auto extra_count = ClientField::TeamPileCount(dField.extra[p], d);
-				if(extra_count) {
-					const auto faceup = ClientField::TeamPileCount(dField.extra[p], d, true);
-					const auto str = faceup ? epro::format(L"{}({})", extra_count, faceup) : epro::format(L"{}", extra_count);
-					shifted(matManager.getExtra()[p], quad);
-					DrawStackIndicator(str, quad, (p == 1));
-				}
-				const auto deck_count = ClientField::TeamPileCount(dField.deck[p], d);
-				if(deck_count) {
-					shifted(matManager.getDeck()[p], quad);
-					DrawStackIndicator(gDataManager->GetNumString(deck_count), quad, (p == 1));
-				}
-			}
+			// Every duelist's count on the team's one pile
+			if(dField.extra[p].size())
+				DrawStackIndicator(ClientField::TeamPileLabel(dField.extra[p]), matManager.getExtra()[p], (p == 1));
+			if(dField.deck[p].size())
+				DrawStackIndicator(ClientField::TeamPileLabel(dField.deck[p]), matManager.getDeck()[p], (p == 1));
 		} else {
 		if (dField.extra[p].size()) {
 			const auto str = (dField.extra_p_count[p]) ? epro::format(L"{}({})", dField.extra[p].size(), dField.extra_p_count[p]) : epro::format(L"{}", dField.extra[p].size());

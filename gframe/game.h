@@ -485,6 +485,7 @@ struct game_field_elements {
 	irr::gui::IGUIButton* btnShowList;
 	irr::gui::IGUIButton* btnOperation;
 	irr::gui::IGUIButton* btnReset;
+	irr::gui::IGUIButton* btnPilePick[3]; // team play: whose Deck/Extra Deck to open
 	irr::gui::IGUIButton* btnShuffle;
 	//chat window
 	irr::gui::IGUIWindow* wChat;
