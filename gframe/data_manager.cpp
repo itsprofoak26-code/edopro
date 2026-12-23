@@ -10,6 +10,7 @@
 #include "common.h"
 #include "file_stream.h"
 #include "fmt.h"
+#include "team_tcg_releases.h"
 
 #if !defined(SQLITE_NOTICE)
 #define SQLITE_NOTICE      27
@@ -121,6 +122,8 @@ bool DataManager::ParseDB(sqlite3* pDB) {
 		CardDataC& cd = ptr->_data;
 		cd.code = code;
 		cd.ot = static_cast<uint32_t>(sqlite3_column_int64(pStmt, 1));
+		if((cd.ot & ~SCOPE_OFFICIAL) == 0 && IsTeamTcgRelease(code))
+			cd.ot = (cd.ot & ~SCOPE_PRERELEASE) | SCOPE_TCG;
 		cd.alias = static_cast<uint32_t>(sqlite3_column_int64(pStmt, 2));
 		cd.setcodes_p = nullptr;
 		cd.setcodes.clear();

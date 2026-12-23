@@ -30,7 +30,13 @@ void DataHandler::LoadDatabases() {
 		if(dataManager->LoadDB(EPRO_TEXT("./cards.cdb")))
 			WindBot::AddDatabase(EPRO_TEXT("./cards.cdb"));
 	}
+	// The set databases bundled with the game ("prerelease-*.cdb", "release-*.cdb") go out of date: cards
+	// get new numbers when their set is released, and the old copies would stay listed next to the real
+	// ones. The downloaded card databases have the current files, so use only those once they are there.
+	const bool has_downloaded_sets = Utils::FileExists(EPRO_TEXT("./repositories/babelcdb/cards.cdb"));
 	for(auto& file : Utils::FindFiles(EPRO_TEXT("./expansions/"), { EPRO_TEXT("cdb") }, 2)) {
+		if(has_downloaded_sets && (file.rfind(EPRO_TEXT("prerelease-"), 0) == 0 || file.rfind(EPRO_TEXT("release-"), 0) == 0))
+			continue;
 		epro::path_string db = EPRO_TEXT("./expansions/") + file;
 		if(dataManager->LoadDB(db))
 			WindBot::AddDatabase(db);
