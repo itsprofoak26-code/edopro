@@ -348,6 +348,29 @@ void ClientField::ClearCommandFlag() {
 	pzone_act[0] = pzone_act[1] = false;
 	conti_act = false;
 }
+void ClientField::ClearPromptMarks() {
+	auto clear = [](const auto& cards) {
+		for(auto* pcard : cards) {
+			if(!pcard)
+				continue;
+			pcard->cmdFlag = 0;
+			pcard->chain_code = 0;
+			pcard->is_selectable = false;
+			pcard->is_selected = false;
+		}
+	};
+	for(int p = 0; p < 2; ++p) {
+		for(const auto* zone : { &deck[p], &hand[p], &mzone[p], &szone[p], &grave[p], &remove[p], &extra[p] })
+			clear(*zone);
+		if(skills[p])
+			skills[p]->cmdFlag = 0;
+		deck_act[p] = grave_act[p] = remove_act[p] = extra_act[p] = pzone_act[p] = false;
+	}
+	clear(overlay_cards);
+	clear(limbo_temp);
+	conti_cards.clear();
+	conti_act = false;
+}
 void ClientField::ClearSelect() {
 	for(auto& pcard : selectable_cards) {
 		pcard->is_selectable = false;

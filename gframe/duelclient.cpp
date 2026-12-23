@@ -519,6 +519,8 @@ void DuelClient::HandleSTOCPacketLanAsync(const std::vector<uint8_t>& data) {
 			case TEAM_UNDO_RESET:
 				// The rewound duel follows as a catch-up: start from an empty field and log
 				ClearPromptUI();
+				for(auto& fading : mainGame->fadingList)
+					fading.signalAction = false;
 				for(auto* window : { mainGame->wQuery, mainGame->wOptions, mainGame->wPosSelect, mainGame->wCardSelect,
 				                     mainGame->wANNumber, mainGame->wANCard, mainGame->wANAttribute, mainGame->wANRace,
 				                     mainGame->wFTSelect, mainGame->wCmdMenu }) {
@@ -1474,6 +1476,12 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
 		if(curMsg != MSG_WAITING) {
 			replay_stream.emplace_back(curMsg, pbuf, len);
 		}
+	}
+	// The duel has moved on, so whatever an earlier prompt offered is gone. Updates and hints are left
+	// out: they can arrive while a prompt is open.
+	if(!mainGame->dInfo.isReplay && curMsg != MSG_HINT && curMsg != MSG_UPDATE_DATA && curMsg != MSG_UPDATE_CARD) {
+		std::lock_guard<epro::mutex> lock(mainGame->gMutex);
+		mainGame->dField.ClearPromptMarks();
 	}
 	mainGame->wCmdMenu->setVisible(false);
 	if(curMsg != MSG_HINT && curMsg != MSG_SELECT_CARD && curMsg != MSG_SELECT_UNSELECT_CARD && curMsg != MSG_SELECT_SUM)
@@ -4463,8 +4471,10 @@ void DuelClient::DismissTeamPrompt() {
 		// Leave no clickable prompt state behind: no open prompt, no selectable zones or cards
 		mainGame->dInfo.curMsg = 0;
 		mainGame->dField.selectable_field = 0;
-		mainGame->dField.ClearSelect();
-		mainGame->dField.ClearCommandFlag();
+		mainGame->dField.ClearPromptMarks();
+		// An answer still waiting for its window to fade out would go to the next prompt instead
+		for(auto& fading : mainGame->fadingList)
+			fading.signalAction = false;
 		for(auto* window : { mainGame->wQuery, mainGame->wOptions, mainGame->wPosSelect, mainGame->wCardSelect,
 		                     mainGame->wANNumber, mainGame->wANCard, mainGame->wANAttribute, mainGame->wANRace,
 		                     mainGame->wFTSelect, mainGame->wCmdMenu }) {
@@ -4500,10 +4510,11 @@ void DuelClient::ClearPromptUI() {
 	switch(msg) {
 	case MSG_SELECT_BATTLECMD:
 	case MSG_SELECT_IDLECMD: {
+		// Before deleting the temporary cards: they are in the lists this walks
+		mainGame->dField.ClearCommandFlag();
 		for(auto& pcard : mainGame->dField.limbo_temp)
 			delete pcard;
 		mainGame->dField.limbo_temp.clear();
-		mainGame->dField.ClearCommandFlag();
 		if(gGameConfig->alternative_phase_layout) {
 			mainGame->btnBP->setEnabled(false);
 			mainGame->btnM2->setEnabled(false);
@@ -4523,15 +4534,16 @@ void DuelClient::ClearPromptUI() {
 	case MSG_SELECT_UNSELECT_CARD:
 	case MSG_SELECT_CHAIN:
 	case MSG_CONFIRM_CARDS: {
+		// Before deleting the temporary cards: they are in the lists these walk
+		if(msg == MSG_SELECT_CHAIN)
+			mainGame->dField.ClearChainSelect();
+		else if(msg != MSG_CONFIRM_CARDS)
+			mainGame->dField.ClearSelect();
 		for(auto& pcard : mainGame->dField.limbo_temp)
 			delete pcard;
 		mainGame->dField.limbo_temp.clear();
-		if(msg == MSG_SELECT_CHAIN)
-			mainGame->dField.ClearChainSelect();
-		if(msg != MSG_SELECT_CARD && msg != MSG_SELECT_UNSELECT_CARD)
-			break;
+		break;
 	}
-	[[fallthrough]];
 	case MSG_SELECT_TRIBUTE:
 	case MSG_SELECT_COUNTER: {
 		mainGame->dField.ClearSelect();

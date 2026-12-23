@@ -100,6 +100,8 @@ public:
 	void ClearCommandFlag();
 	void ClearSelect();
 	void ClearChainSelect();
+	// Forget every mark an earlier prompt left on any card or pile (glow, outline, available actions)
+	void ClearPromptMarks();
 	void ShowSelectCard(bool buttonok = false, bool chain = false);
 	void ShowChainCard();
 	void ShowLocationCard();
@@ -148,6 +150,8 @@ public:
 	// Team play: the player list opened from a pile: whose pile each button opens, and where it was clicked
 	uint8_t pile_menu_duelist[3]{};
 	irr::core::vector2di pile_menu_pos;
+	// The open command menu came from a pile: it stays until used or clicked away from
+	bool pile_menu_open{ false };
 	uint8_t command_pile_duelist{ 0xff };
 	static bool InPile(const ClientCard* pcard, uint8_t pile);
 	uint8_t command_controler;

@@ -1644,7 +1644,7 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
 					SetShowMark(hovered_card, false);
 				}
 				if(mcard) {
-					if(mcard != clicked_card)
+					if(mcard != clicked_card && !pile_menu_open)
 						mainGame->wCmdMenu->setVisible(false);
 					if(hovered_location == LOCATION_HAND) {
 						mcard->is_hovered = true;
@@ -2768,6 +2768,7 @@ void ClientField::ClickTeamPile(int x, int y) {
 	const int left = std::max(0, std::min(mouse.X - mainGame->Scale(20), screen.getWidth() - width));
 	const int top = std::max(0, mouse.Y - mainGame->Scale(20) - height);
 	panel = mainGame->wCmdMenu;
+	pile_menu_open = true;
 	mainGame->wCmdMenu->setRelativePosition(irr::core::recti(left, top, left + width, top + height));
 	mainGame->wCmdMenu->setVisible(true);
 }
@@ -2793,6 +2794,7 @@ void ClientField::OpenTeamPile(uint8_t duelist, bool picked) {
 		}
 		if(!picked || flags != COMMAND_LIST) {
 			ShowMenu(flags, pile_menu_pos.X, pile_menu_pos.Y);
+			pile_menu_open = true;
 			return;
 		}
 	}
@@ -2817,6 +2819,7 @@ void ClientField::ShowMenu(int flag, int x, int y) {
 	}
 	for(auto* button : mainGame->btnPilePick)
 		button->setVisible(false);
+	pile_menu_open = false;
 	int height = mainGame->Scale(1);
 	auto increase = mainGame->Scale(21);
 	if(flag & COMMAND_ACTIVATE) {
