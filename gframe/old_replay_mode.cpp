@@ -9,6 +9,8 @@ namespace ygo {
 	bool ReplayMode::ReadReplayResponse() {
 		ReplayResponse* res;
 		bool result = cur_yrp->GetNextResponse(res);
+		if (result && res->team_actor != 0xff)
+			pduel->DuelSetTeamActor(static_cast<uint8_t>(res->team_actor >> 4), static_cast<uint8_t>(res->team_actor & 0xf));
 		if (result)
 			pduel->DuelSetResponse(res->response.data(), res->length);
 		return result;

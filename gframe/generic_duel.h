@@ -79,6 +79,9 @@ public:
 	uint8_t team_start_buf[18]{};
 	size_t team_last_replay_size{ 0 }, team_new_replay_size{ 0 };
 	std::vector<std::vector<uint8_t>> team_responses;
+	std::vector<uint8_t> team_response_actors; // who started each of those actions, see TeamSetActor
+	void TeamSetActor(uint8_t actor);
+	uint8_t TeamActionStarter(DuelPlayer* dp, const uint8_t* data, uint32_t len);
 	struct TeamUndoPoint { size_t response; int turn; };
 	std::vector<TeamUndoPoint> team_undo_points;
 	uint8_t team_turn_player{ 0 };

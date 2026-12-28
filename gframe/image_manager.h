@@ -94,6 +94,7 @@ public:
 	irr::video::ITexture* GetTextureCard(uint32_t code, imgType type, bool wait = false, bool fit = false, int* chk = nullptr);
 	irr::video::ITexture* GetTextureField(uint32_t code);
 	irr::video::ITexture* GetCheckboxScaledTexture(float scale);
+	irr::video::ITexture* GetTeamLockIcon();
 	irr::video::ITexture* guiScalingResizeCached(irr::video::ITexture* src, const irr::core::rect<irr::s32>& srcrect,
 												 const irr::core::rect<irr::s32> &destrect);
 	void draw2DImageFilterScaled(irr::video::ITexture* txr,
@@ -110,6 +111,7 @@ private:
 public:
 	irr::video::ITexture* tCover[2];
 	irr::video::ITexture* tUnknown;
+	irr::video::ITexture* tTeamLock{ nullptr };
 #define A(what) \
 		public: \
 		irr::video::ITexture* what;\

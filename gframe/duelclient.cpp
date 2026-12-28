@@ -257,9 +257,9 @@ catch(...) { what = def; }
 				TOI(sizes.side.max, mainGame->ebSideMax->getText(), 15);
 			}
 #undef TOI
-			if(mainGame->btnTeamPlay->isPressed())
+			if(mainGame->cbHostMode->getSelected() == Game::HOST_MODE_TEAM_PLAY)
 				cscg.info.duel_flag_high |= static_cast<uint32_t>(DUEL_TEAM_PLAY >> 32);
-			else if(mainGame->btnRelayMode->isPressed())
+			else if(mainGame->cbHostMode->getSelected() == Game::HOST_MODE_RELAY)
 				cscg.info.duel_flag_low |= DUEL_RELAY;
 			if(cscg.info.no_shuffle_deck)
 				cscg.info.duel_flag_low |= DUEL_PSEUDO_SHUFFLE;
@@ -4204,6 +4204,24 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
 			if(player_desc_hints[value] <= 0)
 				player_desc_hints.erase(value);
 		}
+		return true;
+	}
+	case MSG_TEAM_LOCK: {
+		const auto player = mainGame->LocalPlayer(BufferIO::Read<uint8_t>(pbuf));
+		const auto duelist = BufferIO::Read<uint8_t>(pbuf);
+		const bool add = BufferIO::Read<uint8_t>(pbuf) != 0;
+		const bool restriction = BufferIO::Read<uint8_t>(pbuf) != 0;
+		const auto code = BufferIO::Read<uint32_t>(pbuf);
+		const auto desc = BufferIO::Read<uint64_t>(pbuf);
+		if(player > 1 || duelist > 2)
+			return true;
+		std::unique_lock<epro::mutex> lock(mainGame->gMutex);
+		auto& locks = mainGame->dField.team_locks[player][duelist];
+		const auto key = std::make_tuple(restriction, code, desc);
+		if(add)
+			++locks[key];
+		else if(auto it = locks.find(key); it != locks.end() && --it->second <= 0)
+			locks.erase(it);
 		return true;
 	}
 	case MSG_MATCH_KILL: {

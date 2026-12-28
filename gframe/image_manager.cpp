@@ -85,6 +85,45 @@ irr::video::ITexture* ImageManager::loadTextureAnySize(epro::path_stringview tex
 		ret = driver->getTexture(epro::format(EPRO_TEXT("{}{}.jpg"), textures_path, texture_name).data());
 	return ret;
 }
+// Team play: the padlock shown on the cards of a duelist who is under a restriction. Drawn here so
+// that updates don't have to ship an image file.
+irr::video::ITexture* ImageManager::GetTeamLockIcon() {
+	if(tTeamLock)
+		return tTeamLock;
+	constexpr int SIZE = 64;
+	constexpr int SAMPLES = 4; // per axis, for smooth edges
+	auto* img = driver->createImage(irr::video::ECF_A8R8G8B8, { SIZE, SIZE });
+	if(!img)
+		return nullptr;
+	auto sq = [](float v) { return v * v; };
+	for(int y = 0; y < SIZE; ++y) {
+		for(int x = 0; x < SIZE; ++x) {
+			int a = 0, r = 0, g = 0, b = 0;
+			for(int s = 0; s < SAMPLES * SAMPLES; ++s) {
+				const float px = x + (s % SAMPLES + 0.5f) / SAMPLES;
+				const float py = y + (s / SAMPLES + 0.5f) / SAMPLES;
+				if(sq(px - 32) + sq(py - 32) > sq(31))
+					continue;
+				const float ring = sq(px - 32) + sq(py - 26);
+				const bool body = px > 18 && px < 46 && py > 29 && py < 49;
+				const bool shackle = (py <= 26 && ring < sq(11) && ring > sq(6.5f))
+					|| (py > 26 && py <= 29 && ((px > 21 && px < 25.5f) || (px > 38.5f && px < 43)));
+				const bool keyhole = sq(px - 32) + sq(py - 37) < sq(3.2f) || (px > 30.6f && px < 33.4f && py > 37 && py < 44);
+				a += 255;
+				if((body && !keyhole) || shackle) {
+					r += 255; g += 205; b += 60;
+				} else {
+					r += 25; g += 25; b += 35;
+				}
+			}
+			const int n = a / 255;
+			img->setPixel(x, y, n ? irr::video::SColor(a / (SAMPLES * SAMPLES), r / n, g / n, b / n) : irr::video::SColor(0));
+		}
+	}
+	tTeamLock = driver->addTexture("teamplay_lock_icon", img);
+	img->drop();
+	return tTeamLock;
+}
 bool ImageManager::Initial() {
 	timestamp_id = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 	textures_path = BASE_PATH;

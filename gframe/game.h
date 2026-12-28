@@ -215,8 +215,9 @@ struct host_creation_panel_elements {
 	irr::gui::CGUIWindowedTabControl* wtcCreateHost;
 	irr::gui::IGUIWindow* wCreateHost;
 	irr::gui::IGUIComboBox* cbHostLFList;
-	irr::gui::IGUIButton* btnRelayMode;
-	irr::gui::IGUIButton* btnTeamPlay; // team play: both teammates active at once
+	// How teammates play: see HOST_MODE_*
+	irr::gui::IGUIComboBox* cbHostMode;
+	enum HostMode : int { HOST_MODE_TEAM_PLAY, HOST_MODE_TAG, HOST_MODE_RELAY };
 	irr::gui::IGUIButton* btnHandView; // team play: cycles my hand / partner hand / both
 	irr::gui::IGUIButton* btnPartnerPrompts; // team play: show / hide my teammate's prompts (local)
 	irr::gui::IGUIButton* btnTeamUndo; // team play: ask the opponents to undo our last action
@@ -617,6 +618,7 @@ public:
 	void ReloadCBFilterRule();
 	void ReloadCBDuelRule(irr::gui::IGUIComboBox* cb = nullptr);
 	void ReloadCBRule();
+	void ReloadCBHostMode();
 	void ReloadCBCurrentSkin();
 	void ReloadCBCoreLogOutput();
 	void ReloadCBVsync();

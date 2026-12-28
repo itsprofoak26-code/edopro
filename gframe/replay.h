@@ -70,6 +70,8 @@ using ReplayStream = std::vector<CoreUtils::Packet>;
 
 struct ReplayResponse {
 public:
+	// team play: (team << 4) | duelist who started this action, 0xff if not recorded
+	uint8_t team_actor{ 0xff };
 	uint8_t length;
 	std::vector<uint8_t> response;
 };

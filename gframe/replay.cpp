@@ -199,7 +199,12 @@ const std::vector<uint32_t>& Replay::GetRuleCards() {
 bool Replay::ReadNextResponse(ReplayResponse* res) {
 	if(!can_read || !res)
 		return false;
+	res->team_actor = 0xff;
 	res->length = Read<uint8_t>();
+	if(!res->length && can_read && (params.duel_flags & DUEL_TEAM_PLAY)) {
+		res->team_actor = Read<uint8_t>();
+		res->length = Read<uint8_t>();
+	}
 	if(!res->length)
 		return false;
 	return ReadData(res->response, res->length);

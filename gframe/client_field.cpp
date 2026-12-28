@@ -81,6 +81,9 @@ void ClientField::Clear() {
 	extra_p_count[1] = 0;
 	player_desc_hints[0].clear();
 	player_desc_hints[1].clear();
+	for(auto& team : team_locks)
+		for(auto& locks : team)
+			locks.clear();
 	chains.clear();
 	activatable_cards.clear();
 	queued_panel_confirm_cards.clear();
@@ -697,6 +700,7 @@ void ClientField::ReplaySwap() {
 	std::swap(mainGame->dInfo.strLP[0], mainGame->dInfo.strLP[1]);
 	std::swap(mainGame->dInfo.current_player[0], mainGame->dInfo.current_player[1]);
 	std::swap(player_desc_hints[0], player_desc_hints[1]);
+	std::swap(team_locks[0], team_locks[1]);
 	for(auto& chit : chains) {
 		chit.controler = 1 - chit.controler;
 		chit.UpdateDrawCoordinates();
@@ -1415,4 +1419,45 @@ size_t ClientField::UpdateDeclarableList(bool refresh) {
 void ChainInfo::UpdateDrawCoordinates() {
 	mainGame->dField.GetChainDrawCoordinates(controler, location, sequence, &chain_pos);
 }
+// Team play: does the card belong to a duelist who is under a restriction?
+bool ClientField::IsTeamLocked(const ClientCard* pcard) const {
+	if(!IsTeamPlay() || !pcard || pcard->controler > 1 || pcard->duelist > 2
+	   || !(pcard->location & (LOCATION_HAND | LOCATION_MZONE | LOCATION_EXTRA)))
+		return false;
+	// An opponent's face-down monster doesn't reveal whose it is
+	if(pcard->location == LOCATION_MZONE && !(pcard->position & POS_FACEUP) && pcard->controler != 0)
+		return false;
+	for(const auto& lock : team_locks[pcard->controler][pcard->duelist]) {
+		if(std::get<0>(lock.first))
+			return true;
+	}
+	return false;
+}
+// The restrictions on that duelist, one per line: their text if the card gives one, else the card's name
+std::wstring ClientField::TeamLockText(const ClientCard* pcard) const {
+	std::wstring text;
+	if(!IsTeamLocked(pcard))
+		return text;
+	const auto& locks = team_locks[pcard->controler][pcard->duelist];
+	std::set<uint32_t> cards;
+	for(const auto& lock : locks) {
+		if(std::get<0>(lock.first))
+			cards.insert(std::get<1>(lock.first));
+	}
+	text = epro::format(L"\nLocked: {}", TeamPlayerName(pcard->controler, pcard->duelist));
+	for(const auto code : cards) {
+		const std::wstring name(gDataManager->GetName(code));
+		std::set<std::wstring> lines;
+		for(const auto& lock : locks) {
+			if(std::get<1>(lock.first) == code && std::get<2>(lock.first) != 0)
+				lines.emplace(gDataManager->GetDesc(std::get<2>(lock.first), mainGame->dInfo.compat_mode));
+		}
+		if(lines.empty())
+			text.append(epro::format(L"\n- {}", name));
+		for(const auto& line : lines)
+			text.append(epro::format(L"\n- {}: {}", name, line));
+	}
+	return text;
+}
+
 }

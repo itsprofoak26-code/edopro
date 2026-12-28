@@ -21,6 +21,7 @@ public:
 	QuadVertex vCardBack;
 	QuadVertex vSymbol;
 	QuadVertex vNegate;
+	QuadVertex vTeamLock;
 	QuadVertex vChainNum;
 	QuadVertex vActivate;
 	QuadVertex vField;

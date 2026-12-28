@@ -297,6 +297,7 @@
 #define MSG_AI_NAME              163
 #define MSG_SHOW_HINT            164
 #define MSG_PLAYER_HINT          165
+#define MSG_TEAM_LOCK            238 /* team play: team u8, duelist u8, add u8, is_restriction u8, card code u32, description u64 */
 #define MSG_MATCH_KILL           170
 #define MSG_CUSTOM_MSG           180
 #define MSG_REMOVE_CARDS         190

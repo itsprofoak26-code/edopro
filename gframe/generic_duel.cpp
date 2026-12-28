@@ -829,6 +829,7 @@ void GenericDuel::TPResult(DuelPlayer* dp, uint8_t tp) {
 	team_last_replay_size = last_replay.RecordedSize();
 	team_new_replay_size = new_replay.RecordedSize();
 	team_responses.clear();
+	team_response_actors.clear();
 	team_undo_points.clear();
 	team_undo_pending = -1;
 	pduel->StartDuel();
@@ -1446,7 +1447,36 @@ int GenericDuel::Analyze(CoreUtils::Packet packet) {
 	new_replay.Flush();
 	return return_value;
 }
+// Partner prompts: whoever picks an action from an action menu, or activates something in a
+// chain window, starts the next action. Passing a chain window ("No", often sent automatically
+// by the client) starts nothing and must not take the action over from the teammate.
+// Returns (team << 4) | duelist, or 0xff if this answer starts nothing.
+uint8_t GenericDuel::TeamActionStarter(DuelPlayer* dp, const uint8_t* data, uint32_t len) {
+	const auto answered = team_last_prompt.message;
+	int32_t chain_pick = -1;
+	if(answered == MSG_SELECT_CHAIN && len >= sizeof(chain_pick))
+		std::memcpy(&chain_pick, data, sizeof(chain_pick));
+	if(answered != MSG_SELECT_IDLECMD && answered != MSG_SELECT_BATTLECMD && !(answered == MSG_SELECT_CHAIN && chain_pick >= 0))
+		return 0xff;
+	const uint8_t team = dp->type < players.home_size ? 0 : 1;
+	auto& members = TeamOf(team);
+	for(size_t j = 0; j < members.size(); ++j) {
+		if(members[j].player == dp)
+			return static_cast<uint8_t>((team << 4) | j);
+	}
+	return 0xff;
+}
+// Tell the engine (and the replay) which teammate is acting: restrictions bind the duelist who acts
+void GenericDuel::TeamSetActor(uint8_t actor) {
+	if(actor == 0xff)
+		return;
+	last_replay.Write<uint8_t>(0, false);
+	last_replay.Write<uint8_t>(actor, false);
+	pduel->DuelSetTeamActor(static_cast<uint8_t>(actor >> 4), static_cast<uint8_t>(actor & 0xf));
+}
 void GenericDuel::GetResponse(DuelPlayer* dp, void* pdata, uint32_t len) {
+	const uint8_t starter = team_play ? TeamActionStarter(dp, static_cast<const uint8_t*>(pdata), len) : 0xff;
+	TeamSetActor(starter);
 	last_replay.Write<uint8_t>(len, false);
 	last_replay.WriteData(pdata, len);
 	pduel->DuelSetResponse(pdata, len);
@@ -1460,21 +1490,12 @@ void GenericDuel::GetResponse(DuelPlayer* dp, void* pdata, uint32_t len) {
 		// Undo: keep every answer; an answer to the turn team's action menu is a point to go back to
 		const auto* bytes = static_cast<const uint8_t*>(pdata);
 		team_responses.emplace_back(bytes, bytes + len);
+		team_response_actors.push_back(starter);
 		const auto answered = team_last_prompt.message;
 		if((answered == MSG_SELECT_IDLECMD || answered == MSG_SELECT_BATTLECMD) && team == team_turn_player)
 			team_undo_points.push_back({ team_responses.size() - 1, static_cast<int>(turn_count) });
-		// Partner prompts: whoever picks an action from an action menu, or activates something in a
-		// chain window, starts the next action. Passing a chain window ("No", often sent automatically
-		// by the client) starts nothing and must not take the action over from the teammate.
-		int32_t chain_pick = -1;
-		if(answered == MSG_SELECT_CHAIN && len >= sizeof(chain_pick))
-			std::memcpy(&chain_pick, pdata, sizeof(chain_pick));
-		if(answered == MSG_SELECT_IDLECMD || answered == MSG_SELECT_BATTLECMD || (answered == MSG_SELECT_CHAIN && chain_pick >= 0)) {
-			auto& members = TeamOf(team);
-			for(size_t j = 0; j < members.size(); ++j)
-				if(members[j].player == dp)
-					team_cur_owner[team] = static_cast<int8_t>(j);
-		}
+		if(starter != 0xff)
+			team_cur_owner[team] = static_cast<int8_t>(starter & 0xf);
 		static constexpr uint8_t taken = MSG_TEAM_PROMPT_TAKEN;
 		team_prompt_open = -1;
 		// Tell everyone which teammate acted, for the duel log
@@ -1856,6 +1877,7 @@ void GenericDuel::TeamRebuildTo(size_t responses) {
 		if(stop == 1) {
 			if(fed >= responses)
 				break;
+			TeamSetActor(team_response_actors[fed]);
 			auto& answer = team_responses[fed++];
 			last_replay.Write<uint8_t>(static_cast<uint8_t>(answer.size()), false);
 			last_replay.WriteData(answer.data(), answer.size());
@@ -1866,6 +1888,7 @@ void GenericDuel::TeamRebuildTo(size_t responses) {
 			break;
 	}
 	team_responses.resize(std::min(team_responses.size(), responses));
+	team_response_actors.resize(team_responses.size());
 	NetServer::muted = false;
 }
 // After a rebuild: every client clears its field and catches up on the rewound duel from its own

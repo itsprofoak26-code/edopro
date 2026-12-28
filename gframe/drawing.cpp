@@ -427,6 +427,12 @@ void Game::DrawCard(ClientCard* pcard) {
 		driver->setMaterial(matManager.mTexture);
 		driver->drawVertexPrimitiveList(matManager.vNegate, 4, matManager.iRectangle, 2);
 	}
+	if(!pcard->is_moving && (pcard->location & (LOCATION_MZONE | LOCATION_HAND)) && dField.IsTeamLocked(pcard)) {
+		// Team play: this card's duelist is under a restriction (hover the card to read it)
+		matManager.mTexture.setTexture(0, imageManager.GetTeamLockIcon());
+		driver->setMaterial(matManager.mTexture);
+		driver->drawVertexPrimitiveList(matManager.vTeamLock, 4, matManager.iRectangle, 2);
+	}
 	if(pcard->is_moving)
 		return;
 	if(pcard->cmdFlag & COMMAND_ATTACK) {

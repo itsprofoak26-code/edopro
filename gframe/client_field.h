@@ -4,6 +4,8 @@
 #include <vector>
 #include <set>
 #include <map>
+#include <string>
+#include <tuple>
 #include <IEventReceiver.h>
 #include <vector3d.h>
 #include <vector2d.h>
@@ -76,6 +78,11 @@ public:
 	std::vector<ClientCard*> display_cards;
 	std::vector<int> sort_list;
 	std::map<uint64_t, int> player_desc_hints[2];
+	// Team play: restrictions binding one duelist ("you cannot Special Summon this turn..."), counted
+	// by [local team][duelist]: { is a restriction (else: only its text), card code, text }
+	std::map<std::tuple<bool, uint32_t, uint64_t>, int> team_locks[2][3];
+	bool IsTeamLocked(const ClientCard* pcard) const;
+	std::wstring TeamLockText(const ClientCard* pcard) const;
 	bool grave_act[2];
 	bool remove_act[2];
 	bool deck_act[2];

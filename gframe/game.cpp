@@ -1188,13 +1188,10 @@ void Game::PopulateGameHostWindows() {
 		vsstring->setTextAlignment(irr::gui::EGUIA_UPPERLEFT, irr::gui::EGUIA_CENTER);
 		ebBestOf = env->addEditBox(WStr(gGameConfig->bestOf), Scale(285, 65, 315, 90), true, tDuelSettings, EDITBOX_NUMERIC);
 		ebBestOf->setTextAlignment(irr::gui::EGUIA_CENTER, irr::gui::EGUIA_CENTER);
-		btnRelayMode = env->addButton(Scale(325, 65, 370, 90), tDuelSettings, -1, gDataManager->GetSysString(1247).data());
-		defaultStrings.emplace_back(btnRelayMode, 1247);
-		btnRelayMode->setIsPushButton(true);
-		btnRelayMode->setPressed(gGameConfig->relayDuel);
-		btnTeamPlay = env->addButton(Scale(325, 95, 370, 120), tDuelSettings, -1, L"Team");
-		btnTeamPlay->setIsPushButton(true);
-		btnTeamPlay->setToolTipText(L"Team Play: in 2v2, both teammates play at the same time with their own hand, Deck and Extra Deck");
+		cbHostMode = AddComboBox(env, Scale(230, 95, 370, 120), tDuelSettings);
+		ReloadCBHostMode();
+		cbHostMode->setSelected(HOST_MODE_TEAM_PLAY);
+		cbHostMode->setToolTipText(L"Team Play: teammates all play at the same time, each with their own hand, Deck and Extra Deck.\nTag / Relay: the official modes, one player at a time.");
 		defaultStrings.emplace_back(env->addStaticText(gDataManager->GetSysString(1237).data(), Scale(20, 100, 320, 120), false, false, tDuelSettings), 1237);
 		ebTimeLimit = env->addEditBox(WStr(gGameConfig->timeLimit), Scale(140, 95, 220, 120), true, tDuelSettings, EDITBOX_NUMERIC);
 		ebTimeLimit->setTextAlignment(irr::gui::EGUIA_CENTER, irr::gui::EGUIA_CENTER);
@@ -2559,7 +2556,7 @@ void Game::SaveConfig() {
 	TrySaveInt(gGameConfig->maxSideDeckSize, ebSideMax);
 	TrySaveInt(gGameConfig->antialias, gSettings.ebAntiAlias);
 	gGameConfig->showConsole = gSettings.chkShowConsole->isChecked();
-	gGameConfig->relayDuel = btnRelayMode->isPressed();
+	gGameConfig->relayDuel = cbHostMode->getSelected() == HOST_MODE_RELAY;
 	gGameConfig->noCheckDeckContent = chkNoCheckDeckContent->isChecked();
 	gGameConfig->noCheckDeckSize = chkNoCheckDeckSize->isChecked();
 	gGameConfig->noShuffleDeck = chkNoShuffleDeck->isChecked();
@@ -3516,6 +3513,15 @@ void Game::ReloadCBDuelRule(irr::gui::IGUIComboBox* cb) {
 	cb->addItem(gDataManager->GetSysString(1259).data());
 	cb->addItem(gDataManager->GetSysString(1248).data());
 }
+void Game::ReloadCBHostMode() {
+	const auto selected = cbHostMode->getSelected();
+	cbHostMode->clear();
+	cbHostMode->addItem(L"Team Play");
+	cbHostMode->addItem(gDataManager->GetSysString(1246).data());
+	cbHostMode->addItem(gDataManager->GetSysString(1247).data());
+	if(selected >= 0)
+		cbHostMode->setSelected(selected);
+}
 void Game::ReloadCBRule() {
 	cbRule->clear();
 	for (auto i = 1900; i <= 1904; ++i)
@@ -3621,6 +3627,7 @@ void Game::ReloadElementsStrings() {
 
 	prev = cbRule->getSelected();
 	ReloadCBRule();
+	ReloadCBHostMode();
 	cbRule->setSelected(prev);
 
 	prev = gSettings.cbCoreLogOutput->getSelected();
