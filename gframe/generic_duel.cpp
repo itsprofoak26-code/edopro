@@ -1,4 +1,6 @@
 #include <algorithm>
+#include <functional>
+#include <limits>
 #include <random>
 #include "generic_duel.h"
 #include "netserver.h"
@@ -2019,10 +2021,127 @@ bool GenericDuel::AnswerForLeavingTeam(const CoreUtils::Packet& packet) {
 			put(int32_t{ -1 });
 		else if(packet.message == MSG_SELECT_CARD)
 			put_first(min);
-		else
-			return false; // some monsters count as two Tributes
+		else {
+			// Some monsters count as two Tributes: as many as it takes
+			BufferIO::Read<uint32_t>(d);
+			const auto count = BufferIO::Read<uint32_t>(d);
+			uint32_t taken = 0;
+			for(uint32_t worth = 0; taken < count && worth < min; ++taken) {
+				d += 10; // code, team, location, sequence
+				worth += BufferIO::Read<uint8_t>(d);
+			}
+			put_first(taken);
+		}
 		break;
 	}
+	case MSG_SELECT_UNSELECT_CARD: {
+		const bool finishable = BufferIO::Read<uint8_t>(d) != 0;
+		const bool cancelable = BufferIO::Read<uint8_t>(d) != 0;
+		if(finishable || cancelable)
+			put(int32_t{ -1 });
+		else {
+			put(int32_t{ 1 });
+			put(int32_t{ 0 });
+		}
+		break;
+	}
+	case MSG_SELECT_COUNTER: {
+		BufferIO::Read<uint16_t>(d);
+		int left = BufferIO::Read<uint16_t>(d);
+		for(auto count = BufferIO::Read<uint32_t>(d); count > 0; --count) {
+			d += 7; // code, team, location, sequence
+			const int used = std::min<int>(left, BufferIO::Read<uint16_t>(d));
+			put(static_cast<int16_t>(used));
+			left -= used;
+		}
+		break;
+	}
+	case MSG_SELECT_SUM: {
+		// The first cards that add up (see SelectSum in the engine); a card can be worth one of two amounts
+		const bool or_more = BufferIO::Read<uint8_t>(d) != 0;
+		const auto wanted = static_cast<int>(BufferIO::Read<uint32_t>(d));
+		const auto min = BufferIO::Read<uint32_t>(d), max = BufferIO::Read<uint32_t>(d);
+		auto read_worth = [&d] {
+			std::vector<uint32_t> worth(BufferIO::Read<uint32_t>(d));
+			for(auto& value : worth) {
+				d += 14; // code, position on the field
+				value = BufferIO::Read<uint32_t>(d);
+			}
+			return worth;
+		};
+		const auto must = read_worth(), cards = read_worth();
+		std::vector<uint32_t> chosen;
+		auto adds_up = [&] {
+			auto all = must;
+			for(const auto i : chosen)
+				all.push_back(cards[i]);
+			if(or_more) {
+				int most = 0, least = 0, smallest = std::numeric_limits<int>::max();
+				for(const auto value : all) {
+					const int a = value & 0xffff, b = value >> 16;
+					const int low = b ? std::min(a, b) : a;
+					most += std::max(a, b);
+					least += low;
+					smallest = std::min(smallest, low);
+				}
+				return !all.empty() && most >= wanted && least - smallest < wanted;
+			}
+			if(chosen.size() < min || chosen.size() > max)
+				return false;
+			std::set<int> sums{ 0 };
+			for(const auto value : all) {
+				std::set<int> next;
+				for(const auto sum : sums) {
+					next.insert(sum + static_cast<int>(value & 0xffff));
+					if(value >> 16)
+						next.insert(sum + static_cast<int>(value >> 16));
+				}
+				sums = std::move(next);
+			}
+			return sums.count(wanted) != 0;
+		};
+		int tries = 20000;
+		std::function<bool(uint32_t)> search = [&](uint32_t from) {
+			if(adds_up())
+				return true;
+			if(!or_more && chosen.size() >= max)
+				return false;
+			for(auto i = from; i < cards.size() && --tries > 0; ++i) {
+				chosen.push_back(i);
+				if(search(i + 1))
+					return true;
+				chosen.pop_back();
+			}
+			return false;
+		};
+		if(!search(0))
+			return false;
+		put(int32_t{ 0 });
+		put(static_cast<uint32_t>(chosen.size()));
+		for(const auto i : chosen)
+			put(i);
+		break;
+	}
+	case MSG_ANNOUNCE_RACE:
+	case MSG_ANNOUNCE_ATTRIB: {
+		const bool race = packet.message == MSG_ANNOUNCE_RACE;
+		int count = BufferIO::Read<uint8_t>(d);
+		auto open = race ? BufferIO::Read<uint64_t>(d) : BufferIO::Read<uint32_t>(d);
+		uint64_t picked = 0;
+		for(; count > 0 && open; --count) {
+			const auto lowest = open & (~open + 1);
+			picked |= lowest;
+			open ^= lowest;
+		}
+		if(race)
+			put(picked);
+		else
+			put(static_cast<uint32_t>(picked));
+		break;
+	}
+	case MSG_ROCK_PAPER_SCISSORS:
+		put(int32_t{ 1 });
+		break;
 	case MSG_SELECT_POSITION: {
 		BufferIO::Read<uint32_t>(d);
 		const auto positions = BufferIO::Read<uint8_t>(d);
@@ -2055,7 +2174,7 @@ bool GenericDuel::AnswerForLeavingTeam(const CoreUtils::Packet& packet) {
 		put(int8_t{ -1 });
 		break;
 	default:
-		return false;
+		return false; // declaring a card: the next team does that, and sees nothing hidden
 	}
 	practice_answer = std::move(out);
 	return true;
