@@ -185,6 +185,9 @@ public:
 	uint16_t list_command;
 
 	bool OnEvent(const irr::SEvent& event) override;
+	bool OnBoardViewEvent(const irr::SEvent& event);
+	int board_drag{ 0 }; // three or four teams: 1 with the left button down on the board, 2 once it moves the board, 3 with the middle button
+	irr::core::vector2di board_drag_pos;
 	bool OnCommonEvent(const irr::SEvent& event, bool& stopPropagation);
 	void GetHoverField(const irr::core::vector2d<irr::s32>& mouse);
 	void GetMultiHoverField(const irr::core::vector2d<irr::s32>& mouse);

@@ -1849,7 +1849,9 @@ void GenericDuel::TeamTrack(const CoreUtils::Packet& packet) {
 			break;
 		const uint8_t team = TeamIndex(d[14]) & 3;
 		uint32_t count; std::memcpy(&count, d + 28, sizeof(count));
-		team_link_owner[count] = { team, team_cur_owner[team] };
+		// An effect nobody started (e.g. a mandatory trigger in a new phase) goes to whose card it is
+		const auto owner = team_cur_owner[team];
+		team_link_owner[count] = { team, owner >= 0 ? owner : TeamCardDuelist(team, d + 4) };
 		team_active_link = count;
 		break;
 	}
@@ -1873,20 +1875,100 @@ void GenericDuel::TeamTrack(const CoreUtils::Packet& packet) {
 		break;
 	}
 }
-// The teammate a prompt to `team` belongs to, or -1 if it is for the whole team
-int8_t GenericDuel::TeamPromptOwner(uint8_t team, uint8_t message) const {
-	// The action menus and "chain?" windows are always shared
-	if(message == MSG_SELECT_IDLECMD || message == MSG_SELECT_BATTLECMD || message == MSG_SELECT_CHAIN)
+// The duelist a card of `team` belongs to, or -1 if it is not theirs or cannot be found
+int8_t GenericDuel::TeamCardDuelist(uint8_t team, const uint8_t* loc_info) const {
+	// controller(1) location(1) sequence(4) position or material number(4)
+	if(TeamIndex(loc_info[0]) != team)
 		return -1;
+	OCG_QueryInfo info{ QUERY_DUELIST, loc_info[0], loc_info[1] };
+	std::memcpy(&info.seq, loc_info + 2, sizeof(info.seq));
+	std::memcpy(&info.overlay_seq, loc_info + 6, sizeof(info.overlay_seq));
+	uint32_t len = 0;
+	const auto* buff = static_cast<const uint8_t*>(pduel->DuelQuery(&len, &info));
+	uint32_t flag = 0;
+	// size(2) flag(4) duelist(1)
+	if(!buff || len < 7)
+		return -1;
+	std::memcpy(&flag, buff + 2, sizeof(flag));
+	return flag == QUERY_DUELIST && buff[6] < 3 ? static_cast<int8_t>(buff[6]) : -1;
+}
+// The teammates a prompt to `team` belongs to, one bit each, or 0 if it is for the whole team
+uint8_t GenericDuel::TeamPromptOwners(uint8_t team, const CoreUtils::Packet& packet) const {
+	const auto* d = packet.data();
+	const auto size = packet.buff_size();
+	// Whose cards are listed: `count` entries of `step` bytes, with the card's place 4 bytes in
+	auto holders = [&](size_t first, size_t step, uint32_t count, bool only_private) -> uint8_t {
+		uint8_t mask = 0;
+		for(uint32_t i = 0; i < count; ++i) {
+			const auto pos = first + i * step + 4;
+			if(pos + 10 > size)
+				return 0;
+			if(only_private && !(d[pos + 1] & (LOCATION_HAND | LOCATION_DECK | LOCATION_EXTRA)))
+				return 0;
+			const auto duelist = TeamCardDuelist(team, d + pos);
+			if(duelist < 0)
+				return 0;
+			mask |= static_cast<uint8_t>(1u << duelist);
+		}
+		return mask;
+	};
+	uint32_t count = 0;
+	switch(packet.message) {
+	case MSG_SELECT_IDLECMD:
+	case MSG_SELECT_BATTLECMD:
+		return 0; // the action menus are always shared
+	case MSG_SELECT_CHAIN:
+		// player(1) special count(1) forced(1) timings(8) count(4), then code(4) place(10) text(8) mode(1):
+		// a "chain?" window is for whoever has something to activate
+		if(size < 15)
+			return 0;
+		std::memcpy(&count, d + 11, sizeof(count));
+		return holders(15, 23, count, false);
+	default:
+		break;
+	}
+	int8_t owner = team_cur_owner[team];
 	if(team_active_link) {
 		auto it = team_link_owner.find(team_active_link);
-		if(it == team_link_owner.end() || it->second.team != team)
-			return -1; // another team's effect asks us something: shared
-		return it->second.duelist;
+		owner = it != team_link_owner.end() && it->second.team == team ? it->second.duelist : -1;
 	}
-	return team_cur_owner[team];
+	if(owner >= 0)
+		return static_cast<uint8_t>(1u << owner);
+	// Nobody on the team started this (another team's effect asks, or a new phase): it is for the
+	// teammate whose card it is about, if there is just one
+	if(packet.message == MSG_SELECT_EFFECTYN)
+		return holders(1, 22, 1, false);
+	if(packet.message == MSG_SELECT_CARD && size >= 14) {
+		// player(1) cancelable(1) min(4) max(4) count(4), then code(4) place(10)
+		std::memcpy(&count, d + 10, sizeof(count));
+		const auto mask = holders(14, 14, count, true);
+		return (mask & (mask - 1)) ? 0 : mask;
+	}
+	return 0;
 }
-// Send a prompt to its owner, and to their teammate unless the teammate chose to hide prompts that
+// TeamPromptOwners without those who left the duel; `named` is the first of them
+uint8_t GenericDuel::TeamPromptAudience(uint8_t team, const CoreUtils::Packet& packet, uint8_t& named) {
+	uint8_t owners = TeamPromptOwners(team, packet);
+	const auto& members = TeamOf(team);
+	for(uint8_t j = 3; j-- > 0;) {
+		if(!((owners >> j) & 1))
+			continue;
+		if(j >= members.size() || !members[j].player->bev)
+			owners &= static_cast<uint8_t>(~(1u << j));
+		else
+			named = j;
+	}
+	return owners;
+}
+void GenericDuel::StartTeamTakeover() {
+	if(NetServer::muted)
+		return;
+	if(!team_takeover_timer)
+		team_takeover_timer = event_new(NetServer::GetEventBase(), -1, EV_TIMEOUT, TeamTakeoverTimer, this);
+	timeval delay{ 30, 0 };
+	event_add(team_takeover_timer, &delay);
+}
+// Send a prompt to its owners, and to their teammates unless a teammate chose to hide prompts that
 // are not theirs. A hidden teammate is told to wait, and gets the prompt if the owner has not
 // answered within 30 seconds.
 void GenericDuel::SendTeamPrompt(uint8_t team, const CoreUtils::Packet& packet) {
@@ -1894,17 +1976,16 @@ void GenericDuel::SendTeamPrompt(uint8_t team, const CoreUtils::Packet& packet) 
 		PracticeRespond(team, packet);
 		return;
 	}
-	int8_t owner = TeamPromptOwner(team, packet.message);
+	uint8_t owner = 0; // the one to name while the others wait
+	const uint8_t owners = TeamPromptAudience(team, packet, owner);
 	auto& members = TeamOf(team);
-	if(owner >= 0 && (static_cast<size_t>(owner) >= members.size() || !members[owner].player->bev))
-		owner = -1; // that duelist left
 	team_prompt_recipients.clear();
 	std::vector<DuelPlayer*> waiting;
 	for(size_t j = 0; j < members.size(); ++j) {
 		auto* p = members[j].player;
 		auto pref = team_show_partner.find(p);
 		const bool shows_partner = pref == team_show_partner.end() || pref->second;
-		if(owner < 0 || static_cast<size_t>(owner) == j || shows_partner)
+		if(!owners || ((owners >> j) & 1) || shows_partner)
 			team_prompt_recipients.insert(p);
 		else
 			waiting.push_back(p);
@@ -1919,16 +2000,11 @@ void GenericDuel::SendTeamPrompt(uint8_t team, const CoreUtils::Packet& packet) 
 			event_del(team_takeover_timer);
 		return;
 	}
-	uint8_t wait[2] = { MSG_TEAM_PROMPT_WAIT, static_cast<uint8_t>(owner) };
+	uint8_t wait[2] = { MSG_TEAM_PROMPT_WAIT, owner };
 	NetServer::SendBufferToPlayer(nullptr, STOC_GAME_MSG, wait, sizeof(wait));
 	for(auto* p : waiting)
 		NetServer::ReSendToPlayer(p);
-	if(NetServer::muted)
-		return;
-	if(!team_takeover_timer)
-		team_takeover_timer = event_new(NetServer::GetEventBase(), -1, EV_TIMEOUT, TeamTakeoverTimer, this);
-	timeval delay{ 30, 0 };
-	event_add(team_takeover_timer, &delay);
+	StartTeamTakeover();
 }
 void GenericDuel::TeamTakeoverTimer(evutil_socket_t, short, void* arg) {
 	static_cast<GenericDuel*>(arg)->TeamTakeover();
@@ -2198,7 +2274,42 @@ void GenericDuel::PracticeTimer(evutil_socket_t, short, void* arg) {
 	sd->GetResponse(sd->TeamOf(static_cast<uint8_t>(sd->team_prompt_open)).front().player, answer.data(), static_cast<uint32_t>(answer.size()));
 }
 void GenericDuel::TeamPromptPref(DuelPlayer* dp, uint8_t show) {
+	auto pref = team_show_partner.find(dp);
+	const bool before = pref == team_show_partner.end() || pref->second;
 	team_show_partner[dp] = show != 0;
+	if(before == (show != 0) || !team_play || !pduel || team_prompt_open < 0 || team_undo_pending >= 0)
+		return;
+	// The prompt that is open right now follows the new setting too
+	const uint8_t team = static_cast<uint8_t>(team_prompt_open);
+	auto& members = TeamOf(team);
+	const auto seat = std::find_if(members.begin(), members.end(), [dp](const auto& member) { return member.player == dp; });
+	if(seat == members.end() || IsAutoTeam(static_cast<int8_t>(team)))
+		return;
+	if(show) {
+		if(TeamIsRecipient(dp))
+			return;
+		team_prompt_recipients.insert(dp);
+		if(!awaiting_team_sync.count(dp))
+			dp->state = CTOS_RESPONSE;
+		NetServer::SendCoreUtilsPacketToPlayer(dp, STOC_GAME_MSG, team_last_prompt);
+		return;
+	}
+	uint8_t owner = 0;
+	const uint8_t owners = TeamPromptAudience(team, team_last_prompt, owner);
+	if(!owners || ((owners >> (seat - members.begin())) & 1) || !TeamIsRecipient(dp))
+		return;
+	if(team_prompt_recipients.empty()) {
+		for(auto& member : members)
+			team_prompt_recipients.insert(member.player);
+	}
+	team_prompt_recipients.erase(dp);
+	dp->state = CTOS_TEAM_SYNC;
+	++awaiting_team_sync[dp];
+	static constexpr uint8_t taken = MSG_TEAM_PROMPT_TAKEN;
+	NetServer::SendPacketToPlayer(dp, STOC_GAME_MSG, taken);
+	uint8_t wait[2] = { MSG_TEAM_PROMPT_WAIT, owner };
+	NetServer::SendBufferToPlayer(dp, STOC_GAME_MSG, wait, sizeof(wait));
+	StartTeamTakeover();
 }
 
 // ---------------------------------------------------------------- team play: undo

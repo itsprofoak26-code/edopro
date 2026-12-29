@@ -68,7 +68,10 @@ public:
 	std::set<DuelPlayer*> team_prompt_recipients;    // who may answer the open prompt (empty: the whole team)
 	event* team_takeover_timer{ nullptr };
 	bool TeamIsRecipient(DuelPlayer* dp) const { return team_prompt_recipients.empty() || team_prompt_recipients.count(dp); }
-	int8_t TeamPromptOwner(uint8_t team, uint8_t message) const;
+	uint8_t TeamPromptOwners(uint8_t team, const CoreUtils::Packet& packet) const;
+	uint8_t TeamPromptAudience(uint8_t team, const CoreUtils::Packet& packet, uint8_t& named);
+	void StartTeamTakeover();
+	int8_t TeamCardDuelist(uint8_t team, const uint8_t* loc_info) const;
 	void SendTeamPrompt(uint8_t team, const CoreUtils::Packet& packet);
 	void TeamTakeover();
 	static void TeamTakeoverTimer(evutil_socket_t fd, short events, void* arg);

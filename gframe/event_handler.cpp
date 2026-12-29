@@ -62,6 +62,11 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
 	bool stopPropagation = false;
 	if(OnCommonEvent(event, stopPropagation))
 		return stopPropagation;
+	if(mainGame->dInfo.isInDuel && mainGame->dInfo.IsMulti()) {
+		if(OnBoardViewEvent(event))
+			return true;
+	} else
+		board_drag = 0;
 	switch(event.EventType) {
 	case irr::EET_GUI_EVENT: {
 		int id = event.GUIEvent.Caller->getID();
@@ -1196,6 +1201,15 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
 				mainGame->wCmdMenu->setVisible(false);
 			if(panel && panel->isVisible())
 				break;
+			if(mainGame->dInfo.IsMulti()) { // a team's panel shows only its field
+				int side = 0;
+				while(side < mainGame->Sides() && !mainGame->TeamPanelRect(side).isPointInside(mousepos))
+					++side;
+				if(side < mainGame->Sides()) {
+					mainGame->ToggleSideOnly(side);
+					break;
+				}
+			}
 			GetHoverField(mousepos);
 			if(hovered_location & 0xe)
 				clicked_card = GetCard(hovered_controler, hovered_location, hovered_sequence);
@@ -1698,6 +1712,7 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
 						player_name = mainGame->SideName(mplayer);
 						if(mainGame->dInfo.battle_token[mplayer])
 							player_name.append(L"\nBattle Token: cannot be attacked directly");
+						player_name.append(L"\nClick: show only this field, or every field again");
 					} else if (mplayer == 0)
 						player_name = self[mainGame->dInfo.current_player[mplayer]];
 					else
@@ -2476,6 +2491,97 @@ bool ClientField::OnCommonEvent(const irr::SEvent& event, bool& stopPropagation)
 	return false;
 }
 
+// Three or four teams: zooming and moving the board, and showing one team's field
+bool ClientField::OnBoardViewEvent(const irr::SEvent& event) {
+	switch(event.EventType) {
+	case irr::EET_GUI_EVENT: {
+		if(event.GUIEvent.EventType != irr::gui::EGET_BUTTON_CLICKED)
+			return false;
+		switch(event.GUIEvent.Caller->getID()) {
+		case BUTTON_VIEW_FULL: mainGame->ShowFullBoard(); return true;
+		case BUTTON_VIEW_MINE: mainGame->ShowSideOnly(0); return true;
+		case BUTTON_VIEW_OUT: mainGame->ZoomBoard(1.0f / 1.25f); return true;
+		case BUTTON_VIEW_IN: mainGame->ZoomBoard(1.25f); return true;
+		default: return false;
+		}
+	}
+	case irr::EET_KEY_INPUT_EVENT: {
+		if(!event.KeyInput.PressedDown || event.KeyInput.Control || mainGame->HasFocus(irr::gui::EGUIET_EDIT_BOX))
+			return false;
+		const auto key = event.KeyInput.Key;
+		if(key == irr::KEY_KEY_0)
+			mainGame->ShowFullBoard();
+		else if(key >= irr::KEY_KEY_1 && key < irr::KEY_KEY_1 + mainGame->Sides()) { // by the number on the panel
+			for(int side = 0; side < mainGame->Sides(); ++side)
+				if(mainGame->dInfo.LobbyTeam(mainGame->CoreTeam(static_cast<uint8_t>(side))) == key - irr::KEY_KEY_1 + 1)
+					mainGame->ShowSideOnly(side);
+		} else if(key == irr::KEY_PLUS || key == irr::KEY_ADD)
+			mainGame->ZoomBoard(1.25f);
+		else if(key == irr::KEY_MINUS || key == irr::KEY_SUBTRACT)
+			mainGame->ZoomBoard(1.0f / 1.25f);
+		else
+			return false;
+		return true;
+	}
+	case irr::EET_MOUSE_INPUT_EVENT: {
+		const irr::core::vector2di mousepos(event.MouseInput.X, event.MouseInput.Y);
+		auto OnBoard = [&] {
+			auto* root = mainGame->env->getRootGUIElement();
+			auto* elem = root->getElementFromPoint(mousepos);
+			return (elem == root || elem == mainGame->wPhase) && mainGame->Resize(mousepos.X, mousepos.Y, true).X >= 300;
+		};
+		switch(event.MouseInput.Event) {
+		case irr::EMIE_MOUSE_WHEEL: {
+			if(!OnBoard())
+				return false;
+			mainGame->wCmdMenu->setVisible(false);
+			mainGame->ZoomBoard(std::pow(1.15f, event.MouseInput.Wheel), mousepos);
+			return true;
+		}
+		case irr::EMIE_LMOUSE_PRESSED_DOWN:
+		case irr::EMIE_MMOUSE_PRESSED_DOWN: {
+			board_drag = !OnBoard() ? 0 : event.MouseInput.Event == irr::EMIE_LMOUSE_PRESSED_DOWN ? 1 : 3;
+			board_drag_pos = mousepos;
+			return false;
+		}
+		case irr::EMIE_MOUSE_MOVED: {
+			if(!board_drag)
+				return false;
+			if(!(board_drag == 3 ? event.MouseInput.isMiddlePressed() : event.MouseInput.isLeftPressed())) { // let go outside the window
+				board_drag = 0;
+				return false;
+			}
+			const auto moved = mousepos - board_drag_pos;
+			if(board_drag == 1) {
+				// A click with an unsteady hand is still a click
+				const int limit = std::max(8, mainGame->ResizeX(12));
+				if(moved.getLengthSQ() < limit * limit)
+					return false;
+				board_drag = 2;
+				mainGame->always_chain = false; // holding the button down also means that
+				UpdateChainButtons();
+			}
+			mainGame->wCmdMenu->setVisible(false);
+			mainGame->stTip->setVisible(false);
+			mainGame->MoveBoard(moved);
+			board_drag_pos = mousepos;
+			return true;
+		}
+		case irr::EMIE_LMOUSE_LEFT_UP:
+		case irr::EMIE_MMOUSE_LEFT_UP: {
+			const bool moved = board_drag == 2;
+			board_drag = 0;
+			return moved; // not a click
+		}
+		default:
+			return false;
+		}
+	}
+	default:
+		return false;
+	}
+}
+
 irr::core::vector3df MouseToPlane(const irr::core::vector2d<irr::s32>& mouse, const irr::core::plane3d<irr::f32>& plane) {
 	const auto collmanager = mainGame->smgr->getSceneCollisionManager();
 	irr::core::line3df line = collmanager->getRayFromScreenCoordinates(mouse);
@@ -2518,6 +2624,10 @@ static ClientCard* TopHandCardAt(const irr::core::vector2d<irr::s32>& mouse, con
 void ClientField::GetMultiHoverField(const irr::core::vector2d<irr::s32>& mouse) {
 	hovered_location = 0;
 	const int sides = mainGame->Sides();
+	for(int side = 0; side < sides; ++side) {
+		if(mainGame->TeamPanelRect(side).isPointInside(mouse)) // a zoomed board reaches under the panels
+			return;
+	}
 	for(int side = 0; side < sides; ++side) {
 		if(!CheckHand(mouse, hand[side]))
 			continue;

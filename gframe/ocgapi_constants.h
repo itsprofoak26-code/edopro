@@ -377,6 +377,8 @@
 #define TEAM_DUELIST_ASK_OPPOSING (TEAM_DUELIST_DESC + 7)
 #define TEAM_ASK_ATTACK (TEAM_DUELIST_DESC + 8) /* 3+ teams: "choose a team to attack" */
 #define TEAM_OPTION(team) (TEAM_DUELIST_DESC + 40 + (team)) /* 3+ teams: a team's name (team ids 8 to 11) */
+#define TEAM_EVENT_OPTION(team, duelist) (TEAM_DUELIST_DESC + 64 + (team) * 3 + (duelist)) /* "Respond to" this duelist */
+#define TEAM_EVENT_MIXED 0xfe /* team play: an event about cards of several teammates */
 #define DUELIST_ANY 0xff /* team play: no specific duelist requested */
 #define PLAYER_ALL  3
 

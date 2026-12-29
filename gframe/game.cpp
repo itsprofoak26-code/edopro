@@ -875,6 +875,12 @@ void Game::Initialize() {
 	btnPartnerPrompts->setVisible(false);
 	btnTeamUndo = AlignElementWithParent(env->addButton(Scale(205, 340, 295, 375), 0, BUTTON_TEAM_UNDO, L"Undo"));
 	btnTeamUndo->setVisible(false);
+	btnViewFull = env->addButton(Scale(305, 446, 397, 464), 0, BUTTON_VIEW_FULL, L"Full field", L"Show every team's field (key: 0)");
+	btnViewMine = env->addButton(Scale(305, 466, 397, 484), 0, BUTTON_VIEW_MINE, L"My field", L"Show only this field (keys: 1 to 4 for each team)");
+	btnViewOut = env->addButton(Scale(305, 486, 350, 504), 0, BUTTON_VIEW_OUT, L"-", L"Zoom out (mouse wheel)");
+	btnViewIn = env->addButton(Scale(352, 486, 397, 504), 0, BUTTON_VIEW_IN, L"+", L"Zoom in (mouse wheel). Drag the board to move it");
+	for(auto* button : { btnViewFull, btnViewMine, btnViewOut, btnViewIn })
+		button->setVisible(false);
 	defaultStrings.emplace_back(btnChainIgnore, 1292);
 	btnChainAlways = AlignElementWithParent(env->addButton(Scale(205, 140, 295, 175), 0, BUTTON_CHAIN_ALWAYS, gDataManager->GetSysString(1293).data()));
 	defaultStrings.emplace_back(btnChainAlways, 1293);
@@ -1958,12 +1964,15 @@ bool Game::MainLoop() {
 	irr::core::matrix4 mProjection;
 	camera = smgr->addCameraSceneNode(0);
 	auto UpdateAspectRatio = [this]() {
-		if(!gGameConfig->keep_aspect_ratio) {
-			camera->setProjectionMatrix(defaultProjection);
-			return;
+		if(!gGameConfig->keep_aspect_ratio)
+			base_projection = defaultProjection;
+		else {
+			const float ratio = ((float)window_size.Width / (float)window_size.Height);
+			base_projection = BuildProjectionMatrix(CAMERA_BOTTOM, CAMERA_TOP, ratio);
 		}
-		const float ratio = ((float)window_size.Width / (float)window_size.Height);
-		camera->setProjectionMatrix(BuildProjectionMatrix(CAMERA_BOTTOM, CAMERA_TOP, ratio));
+		if(board_view_side >= 0) // the field may need another zoom now
+			ShowSideOnly(board_view_side);
+		ApplyBoardView();
 	};
 	auto UpdateCameraPosition = [this] {
 		camera->setPosition(getPosition());
@@ -2084,9 +2093,18 @@ bool Game::MainLoop() {
 		gMutex.lock();
 		if(const int multi = dInfo.isInDuel && dInfo.IsMulti() ? dInfo.team_count : 0; multi != multi_camera) {
 			multi_camera = multi;
+			board_view = board_view_target = {};
+			board_view_side = -1;
+			board_view_moved_for_choice = false;
+			board_view_question = 0;
+			ApplyBoardView();
 			UpdateCameraPosition();
 			ResizePhaseButtons();
+			for(auto* button : { btnViewFull, btnViewMine, btnViewOut, btnViewIn })
+				button->setVisible(multi != 0);
 		}
+		if(multi_camera)
+			UpdateBoardView(delta_time);
 		if(dInfo.isInDuel) {
 			if(dInfo.isReplay)
 				discord.UpdatePresence(DiscordWrapper::REPLAY);
@@ -2124,6 +2142,10 @@ bool Game::MainLoop() {
 			smgr->drawAll();
 			driver->setMaterial(irr::video::IdentityMaterial);
 			ClearZBuffer(driver);//Without this, "animations" are drawn behind everything
+			if(multi_camera && board_view != BoardView{}) { // a zoomed board also reaches under the card information
+				const auto left = Resize(0, 0, 302, 640);
+				DrawBackImage(bg_texture, false, &left);
+			}
 			DrawDice();
 		} else if(is_building) {
 			if(is_siding)
@@ -3352,6 +3374,7 @@ void Game::ShowFirstTeamSelect() {
 void Game::ResizePhaseButtons() {
 	// With four teams a hand and a Deck are where the hint usually is: a thin line above them
 	stHintMsg->setRelativePosition(Sides() == 4 ? ResizeWin(552, 1, 774, 19) : ResizeWin(500, 60, 820, 90));
+	ResizeViewButtons();
 	if(dInfo.IsMulti()) {
 		const auto area = PhaseButtonArea();
 		wPhase->setRelativePosition(Resize(area.UpperLeftCorner.X, area.UpperLeftCorner.Y, area.LowerRightCorner.X, area.LowerRightCorner.Y));

@@ -457,10 +457,10 @@ void DuelClient::HandleSTOCPacketLanAsync(const std::vector<uint8_t>& data) {
 						BufferIO::DecodeUTF16(raw, name, 20);
 						info.team_names[team][d] = name;
 						const auto label = name[0] ? std::wstring(name) : epro::format(L"Duelist {}", d + 1);
-						if(info.IsMulti())
-							gDataManager->SetSysString(TEAM_DUELIST_OPTION(team + 8, d), epro::format(L"{} (Team {})", label, info.LobbyTeam(team)));
-						else
-							gDataManager->SetSysString(TEAM_DUELIST_OPTION(team, d), label);
+						const auto id = info.IsMulti() ? team + 8 : team;
+						const auto shown = info.IsMulti() ? epro::format(L"{} (Team {})", label, info.LobbyTeam(team)) : label;
+						gDataManager->SetSysString(TEAM_DUELIST_OPTION(id, d), shown);
+						gDataManager->SetSysString(TEAM_EVENT_OPTION(id, d), epro::format(L"Respond to {}", shown));
 					}
 				}
 				SetTeamOptions();
@@ -1105,6 +1105,11 @@ void DuelClient::HandleSTOCPacketLanAsync(const std::vector<uint8_t>& data) {
 		mainGame->dInfo.checkRematch = false;
 		mainGame->dInfo.isInDuel = true;
 		mainGame->dInfo.isStarted = false;
+		if(mainGame->dInfo.duel_params & DUEL_TEAM_PLAY) {
+			// Before the first prompt: whether we also want our teammate's prompts (local setting)
+			const uint8_t show = gGameConfig->teamplayPartnerPrompts ? 1 : 0;
+			SendPacketToServer(CTOS_TEAM_PROMPT_PREF, show);
+		}
 		for(auto& lp : mainGame->dInfo.lp) lp = 0;
 		mainGame->dInfo.turn = 0;
 		for(auto& time : mainGame->dInfo.time_left) time = 0;

@@ -236,6 +236,11 @@ struct host_creation_panel_elements {
 	irr::gui::IGUIButton* btnHandView; // team play: cycles my hand / partner hand / both
 	irr::gui::IGUIButton* btnPartnerPrompts; // team play: show / hide my teammate's prompts (local)
 	irr::gui::IGUIButton* btnTeamUndo; // team play: ask the opponents to undo our last action
+	// Three or four teams: what part of the board is shown
+	irr::gui::IGUIButton* btnViewFull;
+	irr::gui::IGUIButton* btnViewMine;
+	irr::gui::IGUIButton* btnViewOut;
+	irr::gui::IGUIButton* btnViewIn;
 	irr::gui::IGUIComboBox* cbMatchMode;
 	irr::gui::IGUIComboBox* cbRule;
 	irr::gui::IGUIEditBox* ebTimeLimit;
@@ -569,7 +574,7 @@ public:
 	void DrawStackIndicator(epro::wstringview text, const Materials::QuadVertex v, bool opponent);
 	void DrawGUI();
 	void DrawSpec();
-	void DrawBackImage(irr::video::ITexture* texture, bool resized);
+	void DrawBackImage(irr::video::ITexture* texture, bool resized, const irr::core::recti* clip = nullptr);
 	// Team play: refresh the hand-view toggle label and visibility
 	void UpdateHandViewButton();
 	// Team play: the teammate whose hand the Hand button shows (views 1..n-1)
@@ -643,6 +648,21 @@ public:
 	void SetMultiSides(uint8_t team_count);
 	irr::core::recti TeamPanelRect(int side);
 	void DrawMultiBoard();
+	// Zooming and moving the board of three or four teams. Only for the main thread
+	struct BoardView {
+		float zoom{ 1.0f }, x{ 0.0f }, y{ 0.0f }; // screen position = zoom * unzoomed one + (x, y), from -1 to 1
+		bool operator==(const BoardView& o) const { return zoom == o.zoom && x == o.x && y == o.y; }
+		bool operator!=(const BoardView& o) const { return !(*this == o); }
+	};
+	void ShowFullBoard();
+	void ShowSideOnly(int side);
+	void ToggleSideOnly(int side); // back to the full board if that side is already shown
+	void ZoomBoard(float factor, irr::core::vector2di around);
+	void ZoomBoard(float factor); // around the middle
+	void MoveBoard(irr::core::vector2di pixels);
+	void UpdateBoardView(uint32_t delta_time);
+	void ApplyBoardView();
+	void ResizeViewButtons();
 	void DrawTeamPanels();
 	void UpdateDuelParam();
 	void UpdateExtraRules(bool set = false);
@@ -797,6 +817,14 @@ public:
 	bool should_reload_skin;
 	bool should_refresh_hands;
 	bool current_topdown;
+	irr::core::matrix4 base_projection; // before zooming
+	BoardView board_view, board_view_target; // the first one glides to the second
+	BoardView board_view_before; // to go back to after a choice that needed another view
+	int board_view_side{ -1 }; // the only side shown, or -1
+	int board_view_side_before{ -1 };
+	bool board_view_moved_for_choice{ false };
+	uint64_t board_view_question{ 0 };
+	uint32_t board_view_idle{ 0 }; // milliseconds without a question
 	int multi_camera{ 0 }; // number of teams the camera is set up for, 0 for two
 	bool current_keep_aspect_ratio;
 	bool needs_to_acknowledge_discord_host{ false };

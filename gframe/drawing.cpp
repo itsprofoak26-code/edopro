@@ -1227,7 +1227,7 @@ void Game::DrawSpec() {
 		}
 	}
 }
-void Game::DrawBackImage(irr::video::ITexture* texture, bool resized) {
+void Game::DrawBackImage(irr::video::ITexture* texture, bool resized, const irr::core::recti* clip) {
 	static irr::video::ITexture* prevbg = nullptr;
 	static irr::core::recti dest_size = { 0,0,0,0 };
 	static irr::core::recti bg_size = { 0,0,0,0 };
@@ -1262,9 +1262,9 @@ void Game::DrawBackImage(irr::video::ITexture* texture, bool resized) {
 		}
 	}
 	if(gGameConfig->accurate_bg_resize)
-		imageManager.draw2DImageFilterScaled(texture, dest_size, bg_size);
+		imageManager.draw2DImageFilterScaled(texture, dest_size, bg_size, clip);
 	else
-		driver->draw2DImage(texture, dest_size, bg_size);
+		driver->draw2DImage(texture, dest_size, bg_size, clip);
 }
 void Game::ShowElement(irr::gui::IGUIElement * win, int autoframe) {
 	FadingUnit fu;
