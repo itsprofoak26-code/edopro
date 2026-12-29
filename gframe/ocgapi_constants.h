@@ -298,6 +298,9 @@
 #define MSG_SHOW_HINT            164
 #define MSG_PLAYER_HINT          165
 #define MSG_TEAM_LOCK            238 /* team play: team u8, duelist u8, add u8, is_restriction u8, card code u32, description u64 */
+#define MSG_TEAM_TOKEN           239 /* 3+ teams, battle token: team u8, has it u8 */
+#define MSG_TEAM_OUT             240 /* 3+ teams, a team is eliminated and its cards leave: team u8, reason u8 (as MSG_WIN) */
+#define MSG_TEAM_ATTACK          241 /* 3+ teams, sent before MSG_ATTACK: attacking team u8, attacked team u8 */
 #define MSG_MATCH_KILL           170
 #define MSG_CUSTOM_MSG           180
 #define MSG_REMOVE_CARDS         190
@@ -372,6 +375,8 @@
 #define TEAM_DUELIST_OPTION(team, duelist) (TEAM_DUELIST_DESC + (team) * 3 + (duelist))
 #define TEAM_DUELIST_ASK_OWN (TEAM_DUELIST_DESC + 6)
 #define TEAM_DUELIST_ASK_OPPOSING (TEAM_DUELIST_DESC + 7)
+#define TEAM_ASK_ATTACK (TEAM_DUELIST_DESC + 8) /* 3+ teams: "choose a team to attack" */
+#define TEAM_OPTION(team) (TEAM_DUELIST_DESC + 40 + (team)) /* 3+ teams: a team's name (team ids 8 to 11) */
 #define DUELIST_ANY 0xff /* team play: no specific duelist requested */
 #define PLAYER_ALL  3
 
