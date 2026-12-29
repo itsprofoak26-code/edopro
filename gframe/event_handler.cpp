@@ -118,7 +118,7 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
 			case BUTTON_REPLAY_SWAP: {
 				if(mainGame->dInfo.isReplay)
 					ReplayMode::SwapField();
-				else if (mainGame->dInfo.player_type == 7)
+				else if (mainGame->dInfo.IsObserver())
 					DuelClient::SwapField();
 				break;
 			}
@@ -148,7 +148,7 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
 					SingleMode::StopPlay(false);
 					break;
 				}
-				if(mainGame->dInfo.player_type == 7) {
+				if(mainGame->dInfo.IsObserver() || (mainGame->dInfo.IsMulti() && mainGame->dInfo.team_out[0])) {
 					if(mainGame->wFileSave->isVisible()) {
 						mainGame->saveReplay = false;
 						mainGame->HideElement(mainGame->wFileSave);
@@ -184,7 +184,7 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
 			}
 			case BUTTON_HAND_VIEW: {
 				// Team play: cycle my hand -> each teammate's hand -> everyone's
-				const uint8_t size = mainGame->dInfo.team_sizes[mainGame->LocalPlayer(0) & 1];
+				const uint8_t size = mainGame->dInfo.team_sizes[mainGame->CoreTeam(0)];
 				mainGame->dInfo.team_hand_view = static_cast<uint8_t>((mainGame->dInfo.team_hand_view + 1) % (size + 1));
 				mainGame->UpdateHandViewButton();
 				mainGame->dField.RefreshAllCards();
@@ -900,7 +900,7 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
 				break;
 			}
 			case CHECKBOX_CHAIN_BUTTONS: {
-				if(mainGame->dInfo.isStarted && !mainGame->dInfo.isReplay && mainGame->dInfo.player_type < 7) {
+				if(mainGame->dInfo.isStarted && !mainGame->dInfo.isReplay && !mainGame->dInfo.IsObserver()) {
 					const bool checked = !mainGame->tabSettings.chkHideChainButtons->isChecked();
 					mainGame->btnChainIgnore->setVisible(checked);
 					mainGame->btnChainAlways->setVisible(checked);
@@ -1145,7 +1145,7 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
 		case irr::EMIE_LMOUSE_DOUBLE_CLICK: {
 			if(mainGame->dInfo.isReplay)
 				break;
-			if(mainGame->dInfo.player_type == 7)
+			if(mainGame->dInfo.IsObserver())
 				break;
 			if(!mainGame->dInfo.isInDuel)
 				break;
@@ -1245,7 +1245,7 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
 					ShowSelectCard(true);
 				break;
 			}
-			if(mainGame->dInfo.player_type == 7) {
+			if(mainGame->dInfo.IsObserver()) {
 				if(mainGame->wCardSelect->isVisible())
 					break;
 				selectable_cards.clear();
@@ -1401,10 +1401,11 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
 			case MSG_SELECT_DISFIELD: {
 				if (!(hovered_location & LOCATION_ONFIELD))
 					break;
-				uint32_t flag = 1 << (hovered_sequence + (hovered_controler << 4) + ((hovered_location == LOCATION_MZONE) ? 0 : 8));
+				auto flag = ZoneFlag(hovered_controler, hovered_location, hovered_sequence);
 				if(hovered_location == LOCATION_MZONE && (hovered_sequence == 5 || hovered_sequence == 6)) {
-					if((flag & selectable_field) == 0 && selectable_field & 0x600000)
-						flag = 1 << ((11 - hovered_sequence) + (1 << 4));
+					// The same zone as numbered by the team across it
+					if((flag & selectable_field) == 0)
+						flag = SharedZoneFlag(hovered_controler, hovered_sequence);
 				}
 				if (flag & selectable_field) {
 					if (flag & selected_field) {
@@ -1414,47 +1415,10 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
 						selected_field |= flag;
 						select_min--;
 						if (select_min == 0) {
-							uint8_t respbuf[80];
-							int filter = 1;
-							int p = 0;
-							for (int i = 0; i < 7; ++i, filter <<= 1) {
-								if (selected_field & filter) {
-									respbuf[p] = mainGame->LocalPlayer(0);
-									respbuf[p + 1] = LOCATION_MZONE;
-									respbuf[p + 2] = i;
-									p += 3;
-								}
-							}
-							filter = 0x100;
-							for (int i = 0; i < 8; ++i, filter <<= 1) {
-								if (selected_field & filter) {
-									respbuf[p] = mainGame->LocalPlayer(0);
-									respbuf[p + 1] = LOCATION_SZONE;
-									respbuf[p + 2] = i;
-									p += 3;
-								}
-							}
-							filter = 0x10000;
-							for (int i = 0; i < 7; ++i, filter <<= 1) {
-								if (selected_field & filter) {
-									respbuf[p] = mainGame->LocalPlayer(1);
-									respbuf[p + 1] = LOCATION_MZONE;
-									respbuf[p + 2] = i;
-									p += 3;
-								}
-							}
-							filter = 0x1000000;
-							for (int i = 0; i < 8; ++i, filter <<= 1) {
-								if (selected_field & filter) {
-									respbuf[p] = mainGame->LocalPlayer(1);
-									respbuf[p + 1] = LOCATION_SZONE;
-									respbuf[p + 2] = i;
-									p += 3;
-								}
-							}
+							const auto answer = ZoneAnswer(selected_field);
 							selectable_field = 0;
 							selected_field = 0;
-							DuelClient::SetResponseB(respbuf, p);
+							DuelClient::SetResponseB(answer.data(), answer.size());
 							DuelClient::SendResponse();
 						}
 					}
@@ -1585,7 +1549,7 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
 			}
 			hovered_location = 0;
 			ClientCard* mcard = 0;
-			uint8_t mplayer = 2;
+			uint8_t mplayer = 0xff;
 			if(!panel || !panel->isVisible() || !panel->getRelativePosition().isPointInside(mousepos)) {
 				GetHoverField(mousepos);
 				if(hovered_location & 0xe)
@@ -1613,6 +1577,11 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
 					}
 				} else if(hovered_location == LOCATION_SKILL) {
 					mcard = skills[hovered_controler];
+				} else if(mainGame->dInfo.IsMulti()) {
+					for(int side = 0; side < mainGame->Sides(); ++side) {
+						if(mainGame->TeamPanelRect(side).isPointInside(mousepos))
+							mplayer = side;
+					}
 				} else {
 					const auto& self = mainGame->dInfo.isTeam1 ? mainGame->dInfo.selfnames : mainGame->dInfo.opponames;
 					const auto& oppo = mainGame->dInfo.isTeam1 ? mainGame->dInfo.opponames : mainGame->dInfo.selfnames;
@@ -1624,7 +1593,7 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
 			}
 			if(hovered_location == LOCATION_HAND && (mainGame->dInfo.is_shuffling || mainGame->dInfo.curMsg == MSG_SHUFFLE_HAND))
 				mcard = 0;
-			if(mcard == 0 && mplayer > 1)
+			if(mcard == 0 && mplayer >= mainGame->Sides())
 				should_show_tip = false;
 			else if(mcard == hovered_card && mplayer == hovered_player) {
 				if(mainGame->stTip->isVisible()) {
@@ -1711,11 +1680,15 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
 				hovered_card = mcard;
 			}
 			if(mplayer != hovered_player) {
-				if(mplayer < 2) {
+				if(mplayer < mainGame->Sides()) {
 					std::wstring player_name;
 					auto& self = mainGame->dInfo.isTeam1 ? mainGame->dInfo.selfnames : mainGame->dInfo.opponames;
 					auto& oppo = mainGame->dInfo.isTeam1 ? mainGame->dInfo.opponames : mainGame->dInfo.selfnames;
-					if (mplayer == 0)
+					if(mainGame->dInfo.IsMulti()) {
+						player_name = mainGame->SideName(mplayer);
+						if(mainGame->dInfo.battle_token[mplayer])
+							player_name.append(L"\nBattle Token: cannot be attacked directly");
+					} else if (mplayer == 0)
 						player_name = self[mainGame->dInfo.current_player[mplayer]];
 					else
 						player_name = oppo[mainGame->dInfo.current_player[mplayer]];
@@ -1795,7 +1768,7 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
 		case irr::KEY_F6:
 		case irr::KEY_F7:
 		case irr::KEY_F8: {
-			if(!event.KeyInput.PressedDown && !mainGame->dInfo.isReplay && mainGame->dInfo.player_type != 7 && mainGame->dInfo.isInDuel
+			if(!event.KeyInput.PressedDown && !mainGame->dInfo.isReplay && !mainGame->dInfo.IsObserver() && mainGame->dInfo.isInDuel
 					&& !mainGame->wCardDisplay->isVisible() && !mainGame->HasFocus(irr::gui::EGUIET_EDIT_BOX)) {
 				switch(event.KeyInput.Key) {
 					case irr::KEY_F1:
@@ -2531,11 +2504,78 @@ static ClientCard* TopHandCardAt(const irr::core::vector2d<irr::s32>& mouse, con
 	return best;
 }
 
+// Three or four teams: the zones are turned, so each one is tested by itself
+void ClientField::GetMultiHoverField(const irr::core::vector2d<irr::s32>& mouse) {
+	hovered_location = 0;
+	const int sides = mainGame->Sides();
+	for(int side = 0; side < sides; ++side) {
+		if(!CheckHand(mouse, hand[side]))
+			continue;
+		if(auto* pcard = TopHandCardAt(mouse, hand[side])) {
+			hovered_controler = side;
+			hovered_location = LOCATION_HAND;
+			hovered_sequence = pcard->sequence;
+			return;
+		}
+	}
+	const auto point = MouseToField(mouse);
+	auto Inside = [&point](const irr::video::S3DVertex* zone) {
+		bool left = false, right = false;
+		const irr::core::vector3df corners[]{ zone[0].Pos, zone[1].Pos, zone[3].Pos, zone[2].Pos };
+		for(int i = 0; i < 4; ++i) {
+			const auto& a = corners[i];
+			const auto& b = corners[(i + 1) % 4];
+			const float turn = (b.X - a.X) * (point.Y - a.Y) - (b.Y - a.Y) * (point.X - a.X);
+			left = left || turn < 0;
+			right = right || turn > 0;
+		}
+		return !(left && right);
+	};
+	auto Hover = [this](int side, decltype(hovered_location) location, uint32_t sequence = 0) {
+		hovered_controler = side;
+		hovered_location = location;
+		hovered_sequence = sequence;
+	};
+	for(int side = 0; side < sides; ++side) {
+		for(int i = 0; i < 5; ++i) {
+			if(Inside(matManager.vFieldMzone[side][i]))
+				return Hover(side, LOCATION_MZONE, i);
+			if(Inside(matManager.getSzone()[side][i]))
+				return Hover(side, LOCATION_SZONE, i);
+		}
+		if(Inside(matManager.getSzone()[side][5]))
+			return Hover(side, LOCATION_SZONE, 5);
+		if(Inside(matManager.getDeck()[side]))
+			return Hover(side, LOCATION_DECK);
+		if(Inside(matManager.getExtra()[side]))
+			return Hover(side, LOCATION_EXTRA);
+		if(Inside(matManager.getGrave()[side]))
+			return Hover(side, LOCATION_GRAVE);
+		if(Inside(matManager.getRemove()[side]))
+			return Hover(side, LOCATION_REMOVED);
+		if(skills[side] && Inside(matManager.getSkill()[side]))
+			return Hover(side, LOCATION_SKILL);
+		for(int i = 5; i < 7; ++i) {
+			if(!Inside(matManager.vMultiEmz[side][i - 5]) && !Inside(matManager.vFieldMzone[side][i]))
+				continue;
+			// Shared with a neighbour: whoever has a card there
+			const int across = (side + (i == 5 ? 1 : sides - 1)) % sides;
+			if(!mzone[side][i] && mzone[across][11 - i])
+				return Hover(across, LOCATION_MZONE, 11 - i);
+			return Hover(side, LOCATION_MZONE, i);
+		}
+	}
+	const auto& conti = matManager.getContiAct();
+	if(point.X >= conti[0].X && point.X <= conti[1].X && point.Y >= conti[0].Y && point.Y <= conti[2].Y)
+		Hover(0, POSITION_HINT);
+}
 void ClientField::GetHoverField(const irr::core::vector2d<irr::s32>& mouse) {
 	const int three_columns = mainGame->dInfo.HasFieldFlag(DUEL_3_COLUMNS_FIELD);
 	const int not_separate_pzones = !mainGame->dInfo.HasFieldFlag(DUEL_SEPARATE_PZONE);
 	hovered_pile_duelist = 0xff;
-	if(CheckHand(mouse, hand[0])) {
+	if(mainGame->dInfo.IsMulti()) {
+		GetMultiHoverField(mouse);
+	} else if(CheckHand(mouse, hand[0])) {
 		hovered_controler = 0;
 		hovered_location = LOCATION_HAND;
 		if(auto* pcard = TopHandCardAt(mouse, hand[0])) {
@@ -2589,7 +2629,7 @@ void ClientField::GetHoverField(const irr::core::vector2d<irr::s32>& mouse) {
 			if(boardy >= matManager.getRemove()[1][2].Pos.Y && boardy <= matManager.getRemove()[1][0].Pos.Y) {
 				hovered_controler = 1;
 				hovered_location = LOCATION_REMOVED;
-			} else if(boardy >= matManager.vFieldContiAct[three_columns][0].Y && boardy <= matManager.vFieldContiAct[three_columns][2].Y) {
+			} else if(boardy >= matManager.getContiAct()[0].Y && boardy <= matManager.getContiAct()[2].Y) {
 				hovered_controler = 0;
 				hovered_location = POSITION_HINT;
 			} else if(boardy >= matManager.getSkill()[0][0].Pos.Y && boardy <= matManager.getSkill()[0][2].Pos.Y) {
@@ -2605,7 +2645,7 @@ void ClientField::GetHoverField(const irr::core::vector2d<irr::s32>& mouse) {
 				hovered_controler = 1;
 				hovered_location = LOCATION_SZONE;
 				hovered_sequence = 7;
-			} else if(boardy >= matManager.vFieldContiAct[three_columns][0].Y && boardy <= matManager.vFieldContiAct[three_columns][2].Y) {
+			} else if(boardy >= matManager.getContiAct()[0].Y && boardy <= matManager.getContiAct()[2].Y) {
 				hovered_controler = 0;
 				hovered_location = POSITION_HINT;
 			}
@@ -2712,7 +2752,7 @@ void ClientField::GetHoverField(const irr::core::vector2d<irr::s32>& mouse) {
 // them; otherwise it goes straight to that player's pile.
 void ClientField::ClickTeamPile(int x, int y) {
 	const auto& info = mainGame->dInfo;
-	const bool watching = info.isReplay || info.player_type == 7;
+	const bool watching = info.isReplay || info.IsObserver();
 	const bool is_deck = hovered_location == LOCATION_DECK;
 	const bool can_act = info.curMsg == MSG_SELECT_BATTLECMD || info.curMsg == MSG_SELECT_IDLECMD || info.curMsg == MSG_SELECT_CHAIN;
 	if(watching) {
@@ -2777,7 +2817,7 @@ void ClientField::ClickTeamPile(int x, int y) {
 // once, unless there is also something to activate or Summon.
 void ClientField::OpenTeamPile(uint8_t duelist, bool picked) {
 	const auto& info = mainGame->dInfo;
-	const bool watching = info.isReplay || info.player_type == 7;
+	const bool watching = info.isReplay || info.IsObserver();
 	const bool can_act = !watching && (info.curMsg == MSG_SELECT_BATTLECMD || info.curMsg == MSG_SELECT_IDLECMD || info.curMsg == MSG_SELECT_CHAIN);
 	const bool is_deck = command_location == LOCATION_DECK;
 	// The prompt may have changed while the list was open
@@ -2948,7 +2988,8 @@ void ClientField::SetShowMark(ClientCard* pcard, bool enable) {
 				(*tgit)->is_showchaintarget = enable;
 		}
 		if(chit->target.find(pcard) != chit->target.end())
-			chit->chain_card->is_showchaintarget = enable;
+			if(chit->chain_card)
+				chit->chain_card->is_showchaintarget = enable;
 	}
 }
 void ClientField::ShowCardInfoInList(ClientCard* pcard, irr::gui::IGUIElement* element, irr::gui::IGUIElement* parent) {
@@ -2965,7 +3006,7 @@ void ClientField::ShowCardInfoInList(ClientCard* pcard, irr::gui::IGUIElement* e
 			str.append(L"\n").append(epro::sprintf(gDataManager->GetSysString(216), i + 1));
 		}
 		if(chit.target.find(pcard) != chit.target.end()) {
-			str.append(L"\n").append(epro::sprintf(gDataManager->GetSysString(217), i + 1, gDataManager->GetName(chit.chain_card->code)));
+			str.append(L"\n").append(epro::sprintf(gDataManager->GetSysString(217), i + 1, gDataManager->GetName(chit.code)));
 		}
 	}
 	if(str.length() > 0) {

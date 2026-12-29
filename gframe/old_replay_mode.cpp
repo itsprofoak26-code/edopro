@@ -6,9 +6,16 @@
 #include "fmt.h"
 
 namespace ygo {
+	uint8_t ReplayMode::RawTeam(int team) {
+		return static_cast<uint8_t>(team + (mainGame->dInfo.IsMulti() ? 8 : 0));
+	}
 	bool ReplayMode::ReadReplayResponse() {
 		ReplayResponse* res;
 		bool result = cur_yrp->GetNextResponse(res);
+		for (int team = 0; result && team < mainGame->Sides(); ++team) {
+			if(res->surrendered & (1 << team))
+				pduel->DuelSurrenderTeam(static_cast<uint8_t>(team));
+		}
 		if (result && res->team_actor != 0xff)
 			pduel->DuelSetTeamActor(static_cast<uint8_t>(res->team_actor >> 4), static_cast<uint8_t>(res->team_actor & 0xf));
 		if (result)
@@ -31,13 +38,9 @@ namespace ygo {
 		mainGame->dInfo.isHandTest = !!(replay_header.base.flag & REPLAY_HAND_TEST);
 		mainGame->dInfo.compat_mode = false;
 		mainGame->dInfo.legacy_race_size = false;
-		mainGame->dInfo.current_player[0] = 0;
-		mainGame->dInfo.current_player[1] = 0;
-		mainGame->dInfo.opponames.clear();
-		mainGame->dInfo.selfnames.clear();
-		mainGame->dInfo.team1 = ReplayMode::cur_yrp->GetPlayersCount(0);
-		mainGame->dInfo.team2 = ReplayMode::cur_yrp->GetPlayersCount(1);
-		if(!mainGame->dInfo.isRelay)
+		SetReplayTeams(*cur_yrp);
+		for(auto& current : mainGame->dInfo.current_player) current = 0;
+		if(!mainGame->dInfo.isRelay && !mainGame->dInfo.IsMulti())
 			mainGame->dInfo.current_player[1] = mainGame->dInfo.team2 - 1;
 		if (!StartDuel()) {
 			EndDuel();
@@ -55,10 +58,10 @@ namespace ygo {
 			for(const auto& message : CoreUtils::ParseMessages(pduel.get()))
 				is_continuing = OldReplayAnalyze(message) && is_continuing;
 		} else {
-			ReplayRefresh(0, LOCATION_DECK, 0x2181fff);
-			ReplayRefresh(1, LOCATION_DECK, 0x2181fff);
-			ReplayRefresh(0, LOCATION_EXTRA, 0x2181fff);
-			ReplayRefresh(1, LOCATION_EXTRA, 0x2181fff);
+			for(int team = 0; team < mainGame->Sides(); ++team)
+				ReplayRefresh(RawTeam(team), LOCATION_DECK, 0x2181fff);
+			for(int team = 0; team < mainGame->Sides(); ++team)
+				ReplayRefresh(RawTeam(team), LOCATION_EXTRA, 0x2181fff);
 		}
 		exit_pending = false;
 		current_step = 0;
@@ -110,25 +113,21 @@ namespace ygo {
 	bool ReplayMode::StartDuel() {
 		const auto& replay_header = cur_yrp->pheader;
 		const auto& seed = replay_header.seed;
-		const auto& names = cur_yrp->GetPlayerNames();
-		const auto first_oppo_player = names.begin() + cur_yrp->GetPlayersCount(0);
-		mainGame->dInfo.selfnames.assign(names.begin(), first_oppo_player);
-		mainGame->dInfo.opponames.assign(first_oppo_player, names.end());
 		uint32_t start_lp = cur_yrp->params.start_lp;
 		uint32_t start_hand = cur_yrp->params.start_hand;
 		uint32_t draw_count = cur_yrp->params.draw_count;
 		OCG_Player team = { start_lp, start_hand, draw_count };
-		pduel = mainGame->SetupDuel({ { seed[0], seed[1], seed[2], seed[3] }, cur_yrp->params.duel_flags, team, team });
+		pduel = mainGame->SetupDuel({ { seed[0], seed[1], seed[2], seed[3] }, cur_yrp->params.duel_flags, team, team }, mainGame->dInfo.team_count);
 		mainGame->dInfo.duel_params = cur_yrp->params.duel_flags;
 		mainGame->dInfo.duel_field = mainGame->GetMasterRule(mainGame->dInfo.duel_params);
 		matManager.SetActiveVertices(mainGame->dInfo.HasFieldFlag(DUEL_3_COLUMNS_FIELD),
-									 !mainGame->dInfo.HasFieldFlag(DUEL_SEPARATE_PZONE));
+									 !mainGame->dInfo.HasFieldFlag(DUEL_SEPARATE_PZONE), mainGame->dInfo.team_count);
 		mainGame->SetPhaseButtons();
-		mainGame->dInfo.lp[0] = start_lp;
-		mainGame->dInfo.lp[1] = start_lp;
+		for(int side = 0; side < mainGame->Sides(); ++side) {
+			mainGame->dInfo.lp[side] = start_lp;
+			mainGame->dInfo.strLP[side] = epro::to_wstring(start_lp);
+		}
 		mainGame->dInfo.startlp = start_lp;
-		mainGame->dInfo.strLP[0] = epro::to_wstring(start_lp);
-		mainGame->dInfo.strLP[1] = mainGame->dInfo.strLP[0];
 		mainGame->dInfo.turn = 0;
 		if (!mainGame->dInfo.isSingleMode || (replay_header.base.flag & REPLAY_HAND_TEST)) {
 			const auto& rule_cards = cur_yrp->GetRuleCards();
@@ -138,40 +137,34 @@ namespace ygo {
 				pduel->DuelNewCard(&card_info);
 			}
 			const auto& decks = cur_yrp->GetPlayerDecks();
-			for(int i = 0; i < mainGame->dInfo.team1; i++) {
-				card_info.duelist = i;
-				card_info.loc = LOCATION_DECK;
-				for(auto card : decks[i].main_deck) {
-					card_info.code = card;
-					pduel->DuelNewCard(&card_info);
-				}
-				card_info.loc = LOCATION_EXTRA;
-				for(auto card : decks[i].extra_deck) {
-					card_info.code = card;
-					pduel->DuelNewCard(&card_info);
-				}
-			}
-			card_info.team = 1;
-			card_info.con = 1;
-			for(int i = 0; i < mainGame->dInfo.team2; i++) {
-				card_info.duelist = i;
-				card_info.loc = LOCATION_DECK;
-				for(auto card : decks[i + mainGame->dInfo.team1].main_deck) {
-					card_info.code = card;
-					pduel->DuelNewCard(&card_info);
-				}
-				card_info.loc = LOCATION_EXTRA;
-				for(auto card : decks[i + mainGame->dInfo.team1].extra_deck) {
-					card_info.code = card;
-					pduel->DuelNewCard(&card_info);
+			// First deck of a team, and how many it has
+			auto FirstDeck = [](int team) { return team * mainGame->dInfo.team1; };
+			for(int team = 0; team < mainGame->Sides(); ++team) {
+				card_info.team = team;
+				card_info.con = team;
+				const int duelists = (team == 0 || mainGame->dInfo.IsMulti()) ? mainGame->dInfo.team1 : mainGame->dInfo.team2;
+				for(int i = 0; i < duelists; i++) {
+					const auto& deck = decks[FirstDeck(team) + i];
+					card_info.duelist = i;
+					card_info.loc = LOCATION_DECK;
+					for(auto card : deck.main_deck) {
+						card_info.code = card;
+						pduel->DuelNewCard(&card_info);
+					}
+					card_info.loc = LOCATION_EXTRA;
+					for(auto card : deck.extra_deck) {
+						card_info.code = card;
+						pduel->DuelNewCard(&card_info);
+					}
 				}
 			}
 			if(replay_header.base.flag & REPLAY_HAND_TEST) {
 				const char cmd[] = "Debug.ReloadFieldEnd()";
 				pduel->LoadScript(cmd, sizeof(cmd) - 1, " ");
 			} else {
-				mainGame->dField.Initial(0, static_cast<uint32_t>(decks[0].main_deck.size()), static_cast<uint32_t>(decks[0].extra_deck.size()));
-				mainGame->dField.Initial(1, static_cast<uint32_t>(decks[mainGame->dInfo.team1].main_deck.size()), static_cast<uint32_t>(decks[mainGame->dInfo.team1].extra_deck.size()));
+				// Team play: a team's piles hold the cards of all its duelists, so ask the engine
+				for(uint8_t team = 0; team < mainGame->Sides(); ++team)
+					mainGame->dField.Initial(mainGame->LocalPlayer(RawTeam(team)), pduel->DuelQueryCount(team, LOCATION_DECK), pduel->DuelQueryCount(team, LOCATION_EXTRA));
 			}
 		} else {
 			if(!mainGame->LoadScript(pduel.get(), cur_yrp->scriptname))
@@ -208,6 +201,12 @@ namespace ygo {
 			case MSG_ANNOUNCE_NUMBER: {
 				return ReadReplayResponse();
 			}
+			case MSG_RETRY: {
+				// Team play: the host asked again after a rejected answer, which is recorded as well
+				if(cur_yrp->params.duel_flags & DUEL_TEAM_PLAY)
+					return ReadReplayResponse();
+				break;
+			}
 		}
 		if(!ReplayAnalyze(packet))
 			return false;
@@ -225,8 +224,8 @@ namespace ygo {
 				break;
 			}
 			case MSG_REVERSE_DECK: {
-				ReplayRefresh(0, LOCATION_DECK, 0x2181fff);
-				ReplayRefresh(1, LOCATION_DECK, 0x2181fff);
+				for(int team = 0; team < mainGame->Sides(); ++team)
+					ReplayRefresh(RawTeam(team), LOCATION_DECK, 0x2181fff);
 				break;
 			}
 			case MSG_MOVE: {
@@ -256,8 +255,8 @@ namespace ygo {
 			}
 			case MSG_CHAIN_END:	{
 				ReplayRefresh();
-				ReplayRefresh(0, LOCATION_DECK);
-				ReplayRefresh(1, LOCATION_DECK);
+				for(int team = 0; team < mainGame->Sides(); ++team)
+					ReplayRefresh(RawTeam(team), LOCATION_DECK);
 				break;
 			}
 			case MSG_RELOAD_FIELD: {
@@ -281,9 +280,9 @@ namespace ygo {
 		mainGame->dField.UpdateFieldCard(mainGame->LocalPlayer(player), location, buff);
 	}
 	void ReplayMode::ReplayRefresh(uint32_t flag) {
-		for(int p = 0; p < 2; p++)
+		for(int p = 0; p < mainGame->Sides(); p++)
 			for(int loc = LOCATION_HAND; loc != LOCATION_GRAVE; loc *= 2)
-				ReplayRefresh(p, loc, flag);
+				ReplayRefresh(RawTeam(p), loc, flag);
 	}
 	void ReplayMode::ReplayRefreshSingle(uint8_t player, uint8_t location, uint32_t sequence, uint32_t flag) {
 		uint32_t len = 0;
@@ -294,9 +293,9 @@ namespace ygo {
 		mainGame->dField.UpdateCard(mainGame->LocalPlayer(player), location, sequence, buff);
 	}
 	void ReplayMode::ReplayReload() {
-		for(int p = 0; p < 2; p++)
+		for(int p = 0; p < mainGame->Sides(); p++)
 			for(int loc = LOCATION_DECK; loc != LOCATION_OVERLAY; loc <<= 1)
-				ReplayRefresh(p, loc, 0x2ffdfff);
+				ReplayRefresh(RawTeam(p), loc, 0x2ffdfff);
 	}
 
 }

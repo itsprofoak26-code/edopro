@@ -67,6 +67,8 @@ public:
 	static void HandleSTOCPacketLanSync(std::vector<uint8_t>&& data);
 	static void HandleSTOCPacketLanAsync(const std::vector<uint8_t>& data);
 	static void ParserThread();
+	static void MoveSeat(int from, int to);
+	static void SetTeamOptions();
 	static bool CheckReady();
 	static std::pair<uint32_t, uint32_t> GetPlayersCount();
 	static ReplayStream replay_stream;

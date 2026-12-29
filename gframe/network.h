@@ -44,6 +44,7 @@ struct HostInfo {
 	uint8_t duel_rule;
 	uint8_t no_check_deck_content;
 	uint8_t no_shuffle_deck;
+	uint8_t team_count; // team play: 3 or 4 teams of team1 duelists each; anything else is a two-team room
 	uint32_t start_lp;
 	uint8_t start_hand;
 	uint8_t draw_count;
@@ -202,6 +203,11 @@ struct STOC_HS_PlayerChange {
 	//pos<<4 | state
 	uint8_t status;
 };
+// Three- and four-team rooms: a duelist changed seat (their seat numbers do not fit in STOC_HS_PlayerChange)
+struct STOC_HS_PlayerMove {
+	uint8_t from;
+	uint8_t to;
+};
 struct STOC_HS_WatchChange {
 	uint16_t watch_count;
 };
@@ -273,6 +279,7 @@ public:
 #define NETPLAYER_TYPE_PLAYER5		4
 #define NETPLAYER_TYPE_PLAYER6		5
 #define NETPLAYER_TYPE_OBSERVER		7
+#define NETPLAYER_TYPE_OBSERVER_MULTI	0xf // in rooms with three or four teams, where 7 is a seat
 
 #define CTOS_RESPONSE		0x1
 #define CTOS_UPDATE_DECK	0x2
@@ -318,6 +325,7 @@ public:
 #define STOC_HS_PLAYER_ENTER	0x20
 #define STOC_HS_PLAYER_CHANGE	0x21
 #define STOC_HS_WATCH_CHANGE	0x22
+#define STOC_HS_PLAYER_MOVE		0x23
 
 #define STOC_CATCHUP		0xf0
 #define STOC_REMATCH		0xf1

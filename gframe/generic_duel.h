@@ -2,6 +2,7 @@
 #define GENERIC_DUEL_H
 
 #include <cstdint>
+#include <list>
 #include <set>
 #include <type_traits>
 #include "config.h"
@@ -13,7 +14,7 @@ namespace ygo {
 
 class GenericDuel final : public DuelMode {
 public:
-	GenericDuel(int team1 = 1, int team2 = 1, bool relay = false, int best_of = 0);
+	GenericDuel(int team1 = 1, int team2 = 1, bool relay = false, int best_of = 0, int teams = 0);
 	~GenericDuel() override;
 	void Chat(DuelPlayer* dp, void* pdata, int len) override;
 	void JoinGame(DuelPlayer* dp, CTOS_JoinGame* pkt, bool is_creator) override;
@@ -60,7 +61,7 @@ public:
 
 	// ---- Team play: partner prompts (each player may hide prompts that belong to their teammate)
 	std::map<DuelPlayer*, bool> team_show_partner;   // missing = shown (default)
-	int8_t team_cur_owner[2]{ -1, -1 };              // teammate who started the current action, per team
+	int8_t team_cur_owner[4]{ -1, -1, -1, -1 };              // teammate who started the current action, per team
 	struct TeamLinkOwner { uint8_t team; int8_t duelist; };
 	std::map<uint32_t, TeamLinkOwner> team_link_owner; // chain link -> who activated it
 	uint32_t team_active_link{ 0 };                  // chain link being activated or resolved (0: none)
@@ -76,7 +77,7 @@ public:
 	// ---- Team play: undo (rebuild the duel from its recipe and replay every answer but the last action)
 	OCG_DuelOptions team_recipe_opts{};
 	std::vector<OCG_NewCardInfo> team_recipe_cards;
-	uint8_t team_start_buf[18]{};
+	std::vector<uint8_t> team_start_buf;             // the MSG_START sent to observers
 	size_t team_last_replay_size{ 0 }, team_new_replay_size{ 0 };
 	std::vector<std::vector<uint8_t>> team_responses;
 	std::vector<uint8_t> team_response_actors; // who started each of those actions, see TeamSetActor
@@ -86,6 +87,40 @@ public:
 	std::vector<TeamUndoPoint> team_undo_points;
 	uint8_t team_turn_player{ 0 };
 	int8_t team_undo_pending{ -1 };                  // team that asked for an undo
+	uint8_t team_undo_accepted{ 0 };                 // opposing teams that agreed (one bit each)
+
+	// ---- Three and four teams. Teams are counted from 0 in turn order here; the engine's messages and
+	// the ones built here for clients name them 8 to 11 ("raw"), as 2 already means "nobody".
+	int team_count{ 2 };
+	uint8_t first_team{ 0 };                         // the lobby team that is team 0 of this duel
+	bool team_is_out[4]{};                           // eliminated
+	bool team_surrendered[4]{};                      // gave up or all left: taken out at the engine's next check
+	struct TeamSurrenderPoint { size_t response; uint8_t team; };
+	std::vector<TeamSurrenderPoint> team_surrenders; // when they did, to rebuild the duel for an undo
+	std::list<DuelPlayer> team_gone;                 // stand-ins for duelists who left; their team plays on
+	static constexpr uint8_t DRAW = 4;               // in match_result
+	bool IsMulti() const { return team_count > 2; }
+	uint8_t RawTeam(uint8_t team) const { return IsMulti() ? static_cast<uint8_t>(8 + team) : team; }
+	static uint8_t TeamIndex(uint8_t raw) { return raw >= 8 && raw < 12 ? static_cast<uint8_t>(raw - 8) : raw; }
+	uint8_t TeamOfPlayer(const DuelPlayer* dp) const {
+		if(IsMulti())
+			return static_cast<uint8_t>(dp->type / players.home_size);
+		return dp->type < players.home_size ? 0 : 1;
+	}
+	uint32_t SeatCount() const { return players.home_size + players.opposing_size * (team_count - 1); }
+	uint8_t ObserverType() const { return IsMulti() ? NETPLAYER_TYPE_OBSERVER_MULTI : NETPLAYER_TYPE_OBSERVER; }
+	// Its prompts are answered by the server: the practice stand-in, or a team that gave up
+	bool IsAutoTeam(int8_t team) { return team >= 0 && (team == PracticeTeam() || team_surrendered[team]); }
+	void SetFirstTeam(uint8_t lobby_team);
+	void StartMultiDuel();
+	void BeginDuel();
+	void SurrenderTeam(uint8_t team, uint8_t reason);
+	void DuelistLeft(DuelPlayer* dp);
+	void RecordSurrender(uint8_t team);
+	void CancelUndo();
+	// The last packet again: to one team, or to everybody else
+	void ResendToTeam(uint8_t team);
+	void ResendToOthers(uint8_t team);
 	void TeamNewCard(OCG_NewCardInfo info);
 	void TeamRebuildTo(size_t responses);
 	void TeamResync();
@@ -157,6 +192,8 @@ protected:
 	inline void IteratePlayers(T func) {
 		Iter(players.home, func);
 		Iter(players.opposing, func);
+		for(auto& team : players.further)
+			Iter(team, func);
 	}
 	template<typename T, EnableIf<T, bool> = 0>
 	inline bool IteratePlayers(T func) {
@@ -167,6 +204,12 @@ protected:
 		for(auto& dueler : players.opposing) {
 			if(dueler && !func(dueler))
 				return false;
+		}
+		for(auto& team : players.further) {
+			for(auto& dueler : team) {
+				if(dueler && !func(dueler))
+					return false;
+			}
 		}
 		return true;
 	}
@@ -180,10 +223,11 @@ protected:
 	struct {
 		std::vector<duelist> home;
 		std::vector<duelist> opposing;
+		std::vector<duelist> further[2]; // the third and fourth team
 		uint32_t home_size, opposing_size;
 		std::vector<duelist>::iterator home_iterator, opposing_iterator;
 	} players;
-	DuelPlayer* cur_player[2];
+	DuelPlayer* cur_player[4]{};
 	std::set<DuelPlayer*> observers;
 	uint8_t hand_result[2];
 	uint8_t last_response;
@@ -192,7 +236,7 @@ protected:
 	bool relay;
 	// Team play: both duelists of a team receive every prompt; the first answer wins
 	bool team_play{ false };
-	// Team play: the team (0/1) with an open prompt, or -1
+	// Team play: the team with an open prompt, or -1
 	int8_t team_prompt_open{ -1 };
 	// Team play: duelists told their prompt was taken, until they confirm with CTOS_TEAM_SYNC.
 	// Any answer they sent before that confirmation is stale and must be dropped.
@@ -207,6 +251,8 @@ protected:
 	int8_t PracticeTeam();
 	void PracticeBotReady();
 	void PracticeRespond(uint8_t team, const CoreUtils::Packet& packet);
+	bool AnswerForLeavingTeam(const CoreUtils::Packet& packet);
+	void SchedulePracticeAnswer();
 	static void PracticeTimer(evutil_socket_t fd, short events, void* arg);
 	// Send "go first or second?": to the chooser, or in practice to everyone in the practising team
 	void SendSelectTP(DuelPlayer* chooser);
@@ -216,13 +262,17 @@ protected:
 				return true;
 		return false;
 	}
-	std::vector<duelist>& TeamOf(uint8_t team) { return team == 0 ? players.home : players.opposing; }
+	std::vector<duelist>& TeamOf(uint8_t team) {
+		if(team == 0)
+			return players.home;
+		return team == 1 || !IsMulti() ? players.opposing : players.further[(team - 2) & 1];
+	}
 	int best_of;
 	uint32_t match_kill;
 	bool swapped;
 	uint32_t turn_count;
 	std::vector<uint8_t> match_result;
-	uint16_t time_limit[2];
+	uint16_t time_limit[4]{};
 	int16_t grace_period;
 };
 

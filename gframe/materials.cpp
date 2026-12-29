@@ -1,5 +1,7 @@
 #include "materials.h"
 #include "custom_skin_enum.h"
+#include <algorithm>
+#include <cmath>
 
 /*
 in irrlicht 1.9, ONETEXTURE_BLEND materials are considered as transparent
@@ -67,9 +69,9 @@ Materials::Materials() {
 	SetS3DVertex(vFieldRemove[0][1][0], 6.8f, 0.1f, 7.6f, 1.3f, 0, 1, 0, 0, 0, 0);
 	SetS3DVertex(vFieldRemove[1][1][0], 5.8f, 0.1f, 6.6f, 1.3f, 0, 1, 0, 0, 0, 0);
 	for(int i = 0; i < 5; ++i)
-		SetS3DVertex(vFieldMzone[0][i], 1.2f + i * 1.1f, 0.8f, 2.3f + i * 1.1f, 2.0f, 0, 1, 0, 0, 0, 0);
-	SetS3DVertex(vFieldMzone[0][5], 2.3f, -0.6f, 3.4f, 0.6f, 0, 1, 0, 0, 0, 0);
-	SetS3DVertex(vFieldMzone[0][6], 4.5f, -0.6f, 5.6f, 0.6f, 0, 1, 0, 0, 0, 0);
+		SetS3DVertex(vPairMzone[0][i], 1.2f + i * 1.1f, 0.8f, 2.3f + i * 1.1f, 2.0f, 0, 1, 0, 0, 0, 0);
+	SetS3DVertex(vPairMzone[0][5], 2.3f, -0.6f, 3.4f, 0.6f, 0, 1, 0, 0, 0, 0);
+	SetS3DVertex(vPairMzone[0][6], 4.5f, -0.6f, 5.6f, 0.6f, 0, 1, 0, 0, 0, 0);
 	for (int i = 0; i < 5; ++i) {
 		SetS3DVertex(vFieldSzone[0][0][0][i], 1.2f + i * 1.1f, 2.0f, 2.3f + i * 1.1f, 3.2f, 0, 1, 0, 0, 0, 0);
 		SetS3DVertex(vFieldSzone[1][0][0][i], 1.2f + i * 1.1f, 2.0f, 2.3f + i * 1.1f, 3.2f, 0, 1, 0, 0, 0, 0);
@@ -113,9 +115,9 @@ Materials::Materials() {
 	SetS3DVertex(vFieldRemove[0][1][1], 1.1f, -0.1f, 0.3f, -1.3f, 0, 1, 0, 0, 0, 0);
 	SetS3DVertex(vFieldRemove[1][1][1], 2.1f, -0.1f, 1.3f, -1.3f, 0, 1, 0, 0, 0, 0);
 	for(int i = 0; i < 5; ++i)
-		SetS3DVertex(vFieldMzone[1][i], 6.7f - i * 1.1f, -0.8f, 5.6f - i * 1.1f, -2.0f, 0, 1, 0, 0, 0, 0);
-	SetS3DVertex(vFieldMzone[1][5], 5.6f, 0.6f, 4.5f, -0.6f, 0, 1, 0, 0, 0, 0);
-	SetS3DVertex(vFieldMzone[1][6], 3.4f, 0.6f, 2.3f, -0.6f, 0, 1, 0, 0, 0, 0);
+		SetS3DVertex(vPairMzone[1][i], 6.7f - i * 1.1f, -0.8f, 5.6f - i * 1.1f, -2.0f, 0, 1, 0, 0, 0, 0);
+	SetS3DVertex(vPairMzone[1][5], 5.6f, 0.6f, 4.5f, -0.6f, 0, 1, 0, 0, 0, 0);
+	SetS3DVertex(vPairMzone[1][6], 3.4f, 0.6f, 2.3f, -0.6f, 0, 1, 0, 0, 0, 0);
 	for (int i = 0; i < 5; ++i) {
 		SetS3DVertex(vFieldSzone[0][0][1][i], 6.7f - i * 1.1f, -2.0f, 5.6f - i * 1.1f, -3.2f, 0, 1, 0, 0, 0, 0);
 		SetS3DVertex(vFieldSzone[1][0][1][i], 6.7f - i * 1.1f, -2.0f, 5.6f - i * 1.1f, -3.2f, 0, 1, 0, 0, 0, 0);
@@ -163,6 +165,8 @@ Materials::Materials() {
 	SetS3DVertex(vSkillZone[0][1][1], 6.8f, -0.1f, 7.6f, -1.3f, 0, 1, 0, 0, 0, 0);
 	SetS3DVertex(vSkillZone[1][1][1], 7.7f, -0.1f, 6.9f, -1.3f, 0, 1, 0, 0, 0, 0);
 
+
+	SetActiveVertices(0, 0);
 
 	for(irr::u16 i = 0; i < 40; ++i)
 		iArrow[i] = i;
@@ -231,7 +235,75 @@ void Materials::GenArrow(float y) {
 	vArrow[39] = vArrow[38];
 }
 
-void Materials::SetActiveVertices(int three_columns, int not_separate_pzones) {
+// Three or four teams: every side has the same zones, laid out as seen from it (y towards it, from the
+// board's centre) and turned into place. Neighbours share an Extra Monster Zone: a side's left one is the
+// right one of the next team in turn order, so the two halves meet on the line between them.
+void Materials::GenerateMultiBoard(int team_count) {
+	const float half = irr::core::PI / team_count;
+	const float row = team_count == 3 ? 1.65f : 2.85f; // front of the Main Monster Zones
+	const float slope = std::tan(irr::core::PI / 2 - half); // of the line between two sides
+	for(int side = 0; side < team_count; ++side) {
+		const float angle = 2 * half * side, c = std::cos(angle), s = std::sin(angle);
+		auto Turn = [&](irr::video::S3DVertex& vertex, float x, float y) {
+			vertex.Pos.X = BOARD_X + x * c - y * s;
+			vertex.Pos.Y = x * s + y * c;
+		};
+		auto Zone = [&](Materials::QuadVertex v, float x1, float y1, float x2, float y2) {
+			SetS3DVertex(v, x1, y1, x2, y2, 0, 1, 0, 0, 1, 1);
+			Turn(v[0], x1, y1);
+			Turn(v[1], x2, y1);
+			Turn(v[2], x1, y2);
+			Turn(v[3], x2, y2);
+		};
+		for(int i = 0; i < 5; ++i) {
+			const float x = -2.75f + 1.1f * i;
+			Zone(vFieldMzone[side][i], x, row, x + 1.1f, row + 1.2f);
+			Zone(vMultiSzone[side][i], x, row + 1.2f, x + 1.1f, row + 2.4f);
+		}
+		// Field Zone between the two shared zones; Pendulum Zones are Spell & Trap Zones 1 and 5
+		Zone(vMultiSzone[side][5], -0.4f, row - 1.29f, 0.4f, row - 0.09f);
+		Zone(vMultiSzone[side][6], -2.75f, row + 1.2f, -1.65f, row + 2.4f);
+		Zone(vMultiSzone[side][7], 1.65f, row + 1.2f, 2.75f, row + 2.4f);
+		for(int right = 0; right < 2; ++right) {
+			const float sign = right ? 1.0f : -1.0f, inner = 0.6f, outer = 1.6f, back = row - 0.09f;
+			auto& v = vMultiEmz[side][right];
+			SetS3DVertex(v, 0, 0, 0, 0, 0, 1, 0, 0, 1, 1);
+			Turn(v[0], sign * outer, outer * slope);
+			Turn(v[1], sign * inner, inner * slope);
+			Turn(v[2], sign * outer, back);
+			Turn(v[3], sign * inner, back);
+			const float x = sign * 1.25f, y = 1.25f * slope;
+			Zone(vFieldMzone[side][5 + right], x - 0.4f, y - 0.55f, x + 0.4f, y + 0.55f);
+		}
+		Zone(vMultiExtra[side], -3.65f, row + 1.2f, -2.85f, row + 2.4f);
+		Zone(vMultiGrave[side], 2.85f, row + 0.55f, 3.65f, row + 1.75f);
+		Zone(vMultiDeck[side], 2.85f, row + 1.8f, 3.65f, row + 3.0f);
+		Zone(vMultiRemove[side], 3.75f, row + 1.2f, 4.55f, row + 2.4f);
+		Zone(vMultiSkill[side], -4.55f, row + 2.45f, -3.75f, row + 3.65f);
+	}
+	const float conti_x = BOARD_X - 4.55f, conti_y = row + 1.2f;
+	vFieldContiAct[2][0].set(conti_x, conti_y, 0.0f);
+	vFieldContiAct[2][1].set(conti_x + 0.8f, conti_y, 0.0f);
+	vFieldContiAct[2][2].set(conti_x, conti_y + 1.2f, 0.0f);
+	vFieldContiAct[2][3].set(conti_x + 0.8f, conti_y + 1.2f, 0.0f);
+	vActiveSzone = &vMultiSzone;
+	vActiveDeck = &vMultiDeck;
+	vActiveExtra = &vMultiExtra;
+	vActiveGrave = &vMultiGrave;
+	vActiveRemove = &vMultiRemove;
+	vActiveSkill = &vMultiSkill;
+	vActiveContiAct = &vFieldContiAct[2];
+}
+
+void Materials::SetActiveVertices(int three_columns, int not_separate_pzones, int team_count) {
+	if(team_count > 2) {
+		GenerateMultiBoard(std::min(team_count, MAX_SIDES));
+		return;
+	}
+	for(int side = 0; side < 2; ++side)
+		for(int i = 0; i < 7; ++i)
+			std::copy_n(vPairMzone[side][i], 4, vFieldMzone[side][i]);
+	vActiveContiAct = &vFieldContiAct[three_columns];
 	vActiveSzone = &vFieldSzone[not_separate_pzones][three_columns];
 	vActiveDeck = &vFieldDeck[three_columns];
 	vActiveExtra = &vFieldExtra[three_columns];

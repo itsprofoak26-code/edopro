@@ -8,13 +8,20 @@ namespace ygo {
 
 ReplayStream GenericDuel::replay_stream;
 
-GenericDuel::GenericDuel(int team1, int team2, bool relay, int best_of) :
+GenericDuel::GenericDuel(int team1, int team2, bool relay, int best_of, int teams) :
 	last_response(2), relay(relay), best_of(best_of), match_kill(0), swapped(false), turn_count(0), grace_period(0) {
 	players.home.resize(team1);
 	players.opposing.resize(team2);
 	players.home_size = team1;
 	players.opposing_size = team2;
 	seeking_rematch = false;
+	if(teams > 2) {
+		team_count = std::min(teams, 4);
+		players.opposing.resize(team1);
+		players.opposing_size = team1;
+		for(int i = 2; i < team_count; ++i)
+			players.further[i - 2].resize(team1);
+	}
 }
 GenericDuel::~GenericDuel() {
 	if(team_takeover_timer)
@@ -27,6 +34,18 @@ void GenericDuel::ResendToAll() {
 	IteratePlayersAndObs(NetServer::ReSendToPlayer);
 }
 
+void GenericDuel::ResendToTeam(uint8_t team) {
+	for(auto& dueler : TeamOf(team))
+		NetServer::ReSendToPlayer(dueler);
+}
+void GenericDuel::ResendToOthers(uint8_t team) {
+	for(uint8_t i = 0; i < team_count; ++i) {
+		if(i != team)
+			ResendToTeam(i);
+	}
+	for(auto& obs : observers)
+		NetServer::ReSendToPlayer(obs);
+}
 void GenericDuel::ResendToAll(DuelPlayer* except) {
 	IteratePlayersAndObs([&except](DuelPlayer* dueler) {
 		if(except != dueler)
@@ -39,10 +58,23 @@ void GenericDuel::Chat(DuelPlayer* dp, void* pdata, int len) {
 	memcpy(scc.client_name, dp->name, 40);
 	uint16_t* msg = (uint16_t*)pdata;
 	int msglen = BufferIO::CopyStr(msg, scc.msg, std::min(256, len));
-	if(dp->type >= NETPLAYER_TYPE_OBSERVER) {
+	if(dp->type >= SeatCount()) {
 		scc.type = STOC_Chat2::PTYPE_OBS;
 		NetServer::SendBufferToPlayer(nullptr, STOC_CHAT_2, &scc, 4 + 40 + (msglen * 2));
 		ResendToAll();
+		return;
+	}
+	if(IsMulti()) {
+		const auto team = TeamOfPlayer(dp);
+		scc.type = STOC_Chat2::PTYPE_DUELIST;
+		for(const bool same : { true, false }) {
+			scc.is_team = same;
+			NetServer::SendBufferToPlayer(nullptr, STOC_CHAT_2, &scc, 4 + 40 + (msglen * 2));
+			if(same)
+				ResendToTeam(team);
+			else
+				ResendToOthers(team);
+		}
 		return;
 	}
 	const auto is_first_team = GetPos(dp) < players.home_size;
@@ -58,6 +90,12 @@ void GenericDuel::Chat(DuelPlayer* dp, void* pdata, int len) {
 bool GenericDuel::CheckReady() {
 	bool ready1 = true, ready2 = true;
 	bool ready_atleast11 = false, ready_atleast12 = false;
+	for(int i = 2; i < team_count; ++i) {
+		for(auto& dueler : players.further[i - 2]) {
+			if(!dueler || !dueler.ready)
+				return false;
+		}
+	}
 	for(auto& dueler : players.home) {
 		if(dueler) {
 			ready1 = dueler.ready && ready1;
@@ -80,26 +118,22 @@ bool GenericDuel::CheckReady() {
 	return ready1 && ready2;
 }
 int8_t GenericDuel::GetFirstFree(int8_t start) {
-	int8_t tot_size = static_cast<int8_t>(players.home.size() + players.opposing.size());
-	for(int8_t i = start, j = 0; j < tot_size; i = (i+1) % tot_size, j++) {
-		if(i < static_cast<int8_t>(players.home.size())) {
-			if(!players.home[i])
-				return i;
-		} else {
-			if(!players.opposing[i - players.home.size()])
-				return i;
-		}
+	const auto seats = static_cast<int8_t>(SeatCount());
+	for(int8_t i = start, j = 0; j < seats; i = (i + 1) % seats, j++) {
+		if(!GetAtPos(static_cast<uint8_t>(i)))
+			return i;
 	}
 	return -1;
 }
 uint8_t GenericDuel::GetPos(DuelPlayer* dp) {
-	for(size_t i = 0; i < players.home.size(); i++) {
-		if(players.home[i] == dp)
-			return static_cast<uint8_t>(i);
-	}
-	for(size_t i = 0; i < players.opposing.size(); i++) {
-		if(players.opposing[i] == dp)
-			return static_cast<uint8_t>(i + players.home_size);
+	uint32_t first = 0;
+	for(uint8_t team = 0; team < team_count; ++team) {
+		auto& members = TeamOf(team);
+		for(size_t i = 0; i < members.size(); i++) {
+			if(members[i] == dp)
+				return static_cast<uint8_t>(first + i);
+		}
+		first += team == 0 ? players.home_size : players.opposing_size;
 	}
 	return static_cast<uint8_t>(~uint8_t());
 }
@@ -125,18 +159,15 @@ void GenericDuel::OrderPlayers(std::vector<duelist>& duelists, size_t offset) {
 	}
 }
 void GenericDuel::SetAtPos(DuelPlayer* dp, size_t pos) {
-	if(pos < players.home.size()) {
-		players.home[pos] = dp;
-	} else {
-		players.opposing[pos - players.home.size()] = dp;
-	}
+	GetAtPos(static_cast<uint8_t>(pos)) = dp;
 }
 GenericDuel::duelist& GenericDuel::GetAtPos(uint8_t pos) {
-	if(pos < players.home_size) {
+	if(pos < players.home_size)
 		return players.home[pos];
-	} else {
-		return players.opposing[pos - players.home_size];
-	}
+	const uint32_t rest = pos - players.home_size;
+	if(!IsMulti())
+		return players.opposing[rest];
+	return TeamOf(static_cast<uint8_t>(1 + rest / players.opposing_size))[rest % players.opposing_size];
 }
 void GenericDuel::Catchup(DuelPlayer* dp) {
 	if(!pduel) {
@@ -177,10 +208,10 @@ void GenericDuel::JoinGame(DuelPlayer* dp, CTOS_JoinGame* pkt, bool is_creator) 
 		STOC_JoinGame scjg;
 		scjg.info = host_info;
 		STOC_TypeChange sctc;
-		sctc.type = NETPLAYER_TYPE_OBSERVER;
+		sctc.type = ObserverType();
 		NetServer::SendPacketToPlayer(dp, STOC_JOIN_GAME, scjg);
 		NetServer::SendPacketToPlayer(dp, STOC_TYPE_CHANGE, sctc);
-		dp->type = NETPLAYER_TYPE_OBSERVER;
+		dp->type = ObserverType();
 		dp->state = CTOS_LEAVE_GAME;
 		if(swapped)
 			std::swap(players.home, players.opposing);
@@ -188,6 +219,8 @@ void GenericDuel::JoinGame(DuelPlayer* dp, CTOS_JoinGame* pkt, bool is_creator) 
 			STOC_HS_PlayerEnter scpe;
 			BufferIO::CopyStr(dueler->name, scpe.name, 20);
 			scpe.pos = GetPos(dueler);
+			if(IsMulti()) // the seat it has in the lobby
+				scpe.pos = static_cast<uint8_t>((scpe.pos + first_team * players.home_size) % SeatCount());
 			NetServer::SendPacketToPlayer(dp, STOC_HS_PLAYER_ENTER, scpe);
 		});
 		if(swapped)
@@ -220,8 +253,8 @@ void GenericDuel::JoinGame(DuelPlayer* dp, CTOS_JoinGame* pkt, bool is_creator) 
 		sctc.type |= scpe.pos;
 	} else {
 		observers.insert(dp);
-		dp->type = NETPLAYER_TYPE_OBSERVER;
-		sctc.type |= NETPLAYER_TYPE_OBSERVER;
+		dp->type = ObserverType();
+		sctc.type |= ObserverType();
 		STOC_HS_WatchChange scwc;
 		scwc.watch_count = (uint16_t)observers.size();
 		NetServer::SendPacketToPlayer(nullptr, STOC_HS_WATCH_CHANGE, scwc);
@@ -260,7 +293,7 @@ void GenericDuel::LeaveGame(DuelPlayer* dp) {
 		}
 		return false;
 	};
-	if(dp->type >= (players.home_size + players.opposing_size)) {
+	if(dp->type >= SeatCount()) {
 		if(HostLeft())
 			return;
 		NetServer::DisconnectPlayer(dp);
@@ -271,7 +304,12 @@ void GenericDuel::LeaveGame(DuelPlayer* dp) {
 			ResendToAll();
 		}
 	} else {
+		if(IsMulti() && pduel && dp != host_player) {
+			DuelistLeft(dp);
+			return;
+		}
 		auto type = dp->type;
+		const auto team = TeamOfPlayer(dp);
 		NetServer::DisconnectPlayer(dp);
 		IteratePlayers([dp](duelist& dueler) {
 			if(dueler == dp)
@@ -293,12 +331,11 @@ void GenericDuel::LeaveGame(DuelPlayer* dp) {
 						NetServer::ReSendToPlayer(dueler);
 				});
 			}
-			uint32_t player = type < players.home_size ? 0 : 1;
 			if(duel_stage != DUEL_STAGE_END) {
 				if(!seeking_rematch) {
 					uint8_t wbuf[3];
 					wbuf[0] = MSG_WIN;
-					wbuf[1] = 1 - player;
+					wbuf[1] = IsMulti() ? 2 : 1 - team; // with more teams nobody has won yet
 					wbuf[2] = 0x4;
 					NetServer::SendBufferToPlayer(nullptr, STOC_GAME_MSG, wbuf, 3);
 					ResendToAll();
@@ -317,7 +354,7 @@ void GenericDuel::ToDuelist(DuelPlayer* dp) {
 	int pos = GetFirstFree();
 	if(pos == -1)
 		return;
-	if(dp->type == NETPLAYER_TYPE_OBSERVER) {
+	if(dp->type == ObserverType()) {
 		observers.erase(dp);
 		STOC_HS_PlayerEnter scpe;
 		BufferIO::CopyStr(dp->name, scpe.name, 20);
@@ -334,16 +371,21 @@ void GenericDuel::ToDuelist(DuelPlayer* dp) {
 		sctc.type = (dp == host_player ? 0x10 : 0) | dp->type;
 		NetServer::SendPacketToPlayer(dp, STOC_TYPE_CHANGE, sctc);
 	} else {
-		if(dp->type >= (players.home_size + players.opposing_size))
+		if(dp->type >= SeatCount())
 			return;
 		if(GetAtPos(dp->type).ready)
 			return;
 		pos = GetFirstFree(dp->type);
 		if(pos == -1)
 			return;
-		STOC_HS_PlayerChange scpc;
-		scpc.status = (dp->type << 4) | pos;
-		NetServer::SendPacketToPlayer(nullptr, STOC_HS_PLAYER_CHANGE, scpc);
+		if(IsMulti()) {
+			STOC_HS_PlayerMove move{ dp->type, static_cast<uint8_t>(pos) };
+			NetServer::SendPacketToPlayer(nullptr, STOC_HS_PLAYER_MOVE, move);
+		} else {
+			STOC_HS_PlayerChange scpc;
+			scpc.status = (dp->type << 4) | pos;
+			NetServer::SendPacketToPlayer(nullptr, STOC_HS_PLAYER_CHANGE, scpc);
+		}
 		ResendToAll();
 		STOC_TypeChange sctc;
 		sctc.type = (dp == host_player ? 0x10 : 0) | pos;
@@ -354,21 +396,21 @@ void GenericDuel::ToDuelist(DuelPlayer* dp) {
 	}
 }
 void GenericDuel::ToObserver(DuelPlayer* dp) {
-	if(dp->type >= (players.home_size + players.opposing_size))
+	if(dp->type >= SeatCount())
 		return;
 	STOC_HS_PlayerChange scpc;
 	scpc.status = (dp->type << 4) | PLAYERCHANGE_OBSERVE;
 	NetServer::SendPacketToPlayer(nullptr, STOC_HS_PLAYER_CHANGE, scpc);
 	ResendToAll();
 	GetAtPos(dp->type) = nullptr;
-	dp->type = NETPLAYER_TYPE_OBSERVER;
+	dp->type = ObserverType();
 	observers.insert(dp);
 	STOC_TypeChange sctc;
 	sctc.type = (dp == host_player ? 0x10 : 0) | dp->type;
 	NetServer::SendPacketToPlayer(dp, STOC_TYPE_CHANGE, sctc);
 }
 void GenericDuel::PlayerReady(DuelPlayer* dp, bool is_ready) {
-	if(dp->type >= (players.home_size + players.opposing_size))
+	if(dp->type >= SeatCount())
 		return;
 	auto& dueler = GetAtPos(dp->type);
 	if(dueler.ready == is_ready)
@@ -400,7 +442,7 @@ void GenericDuel::PlayerReady(DuelPlayer* dp, bool is_ready) {
 	ResendToAll();
 }
 void GenericDuel::PlayerKick(DuelPlayer* dp, uint8_t pos) {
-	if(pos >= (players.home_size + players.opposing_size))
+	if(pos >= SeatCount())
 		return;
 	auto& dueler = GetAtPos(pos);
 	if(dp != host_player || dueler == dp || !dueler)
@@ -408,7 +450,7 @@ void GenericDuel::PlayerKick(DuelPlayer* dp, uint8_t pos) {
 	LeaveGame(dueler);
 }
 void GenericDuel::UpdateDeck(DuelPlayer* dp, void* pdata, uint32_t len) {
-	if(dp->type >= (players.home_size + players.opposing_size))
+	if(dp->type >= SeatCount())
 		return;
 	auto& dueler = GetAtPos(dp->type);
 	if(dueler.ready)
@@ -431,6 +473,10 @@ void GenericDuel::UpdateDeck(DuelPlayer* dp, void* pdata, uint32_t len) {
 			dueler.ready = true;
 			NetServer::SendPacketToPlayer(dp, STOC_DUEL_START);
 			if(CheckReady()) {
+				if(IsMulti()) {
+					StartMultiDuel();
+					return;
+				}
 				DuelPlayer* player =  match_result[match_result.size() - 1] == 0 ? players.opposing.front() : players.home.front();
 				IteratePlayers([](DuelPlayer* dueler) {
 					dueler->state = 0xff;
@@ -479,6 +525,10 @@ void GenericDuel::StartDuel(DuelPlayer* dp) {
 	for(auto& obs : observers) {
 		obs->state = CTOS_LEAVE_GAME;
 		NetServer::ReSendToPlayer(obs);
+	}
+	if(IsMulti()) {
+		StartMultiDuel();
+		return;
 	}
 	if(practice) {
 		// Practice: no rock-paper-scissors, the team chooses to go first or second
@@ -570,10 +620,11 @@ void GenericDuel::HandResult(DuelPlayer* dp, uint8_t res) {
 }
 void GenericDuel::RematchResult(DuelPlayer* dp, uint8_t rematch) {
 	if(seeking_rematch) {
-		if(dp->type >= (players.home_size + players.opposing_size))
+		if(dp->type >= SeatCount())
 			return;
 		if(!rematch) {
-			dp->type = NETPLAYER_TYPE_OBSERVER;
+			dp->type = ObserverType();
+			seeking_rematch = false; // others may refuse at the same moment
 			NetServer::SendPacketToPlayer(nullptr, STOC_DUEL_END);
 			ResendToAll();
 			duel_stage = DUEL_STAGE_END;
@@ -587,6 +638,11 @@ void GenericDuel::RematchResult(DuelPlayer* dp, uint8_t rematch) {
 		NetServer::SendPacketToPlayer(dp, STOC_DUEL_START);
 		if(CheckReady()) {
 			seeking_rematch = false;
+			if(IsMulti()) {
+				match_result.clear();
+				StartMultiDuel();
+				return;
+			}
 			DuelPlayer* player = match_result[match_result.size() - 1] == 0 ? players.opposing.front() : players.home.front();
 			match_result.clear();
 			IteratePlayers([](DuelPlayer* dueler) {
@@ -619,6 +675,36 @@ void GenericDuel::TPResult(DuelPlayer* dp, uint8_t tp) {
 			players.opposing[i].player->type = i + players.home_size;
 		swapped = !swapped;
 	}
+	dp->state = CTOS_RESPONSE;
+	BeginDuel();
+}
+// Three or four teams: chance decides which team goes first; the others follow in turn order
+void GenericDuel::StartMultiDuel() {
+	IteratePlayers([](DuelPlayer* dueler) {
+		dueler->state = 0xff;
+	});
+	auto rnd = Utils::GetRandomNumberGenerator();
+	SetFirstTeam(static_cast<uint8_t>(rnd() % team_count));
+	duel_stage = DUEL_STAGE_DUELING;
+	BeginDuel();
+}
+void GenericDuel::SetFirstTeam(uint8_t lobby_team) {
+	const int shift = (lobby_team + team_count - first_team) % team_count;
+	std::vector<std::vector<duelist>> teams;
+	for(uint8_t i = 0; i < team_count; ++i)
+		teams.push_back(std::move(TeamOf(i)));
+	for(uint8_t i = 0; i < team_count; ++i)
+		TeamOf(i) = std::move(teams[(i + shift) % team_count]);
+	for(auto& val : match_result) {
+		if(val < team_count)
+			val = static_cast<uint8_t>((val + team_count - shift) % team_count);
+	}
+	first_team = lobby_team;
+	IteratePlayers([this](DuelPlayer* dueler) {
+		dueler->type = GetPos(dueler);
+	});
+}
+void GenericDuel::BeginDuel() {
 	players.home_iterator = players.home.begin();
 	if(relay)
 		players.opposing_iterator = players.opposing.begin();
@@ -627,10 +713,13 @@ void GenericDuel::TPResult(DuelPlayer* dp, uint8_t tp) {
 	turn_count = 0;
 	cur_player[0] = players.home_iterator->player;
 	cur_player[1] = players.opposing_iterator->player;
-	dp->state = CTOS_RESPONSE;
+	for(int i = 2; i < team_count; ++i)
+		cur_player[i] = players.further[i - 2].front().player;
 	const auto seed = Utils::GetRandomNumberGeneratorSeed();
 	auto replay_header = ExtendedReplayHeader::CreateDefaultHeader(REPLAY_YRP1, static_cast<uint32_t>(time(nullptr)));
 	replay_header.SetSeed(seed);
+	if(IsMulti())
+		replay_header.base.flag |= REPLAY_MULTI_TEAM;
 	last_replay.BeginRecord(true, EPRO_TEXT("./replay/_LastReplay.yrp"));
 	last_replay.WriteHeader(replay_header);
 	//records the replay with the new system
@@ -649,8 +738,18 @@ void GenericDuel::TPResult(DuelPlayer* dp, uint8_t tp) {
 		last_replay.WriteData(dueler.player->name, 40, false);
 		new_replay.WriteData(dueler.player->name, 40, false);
 	}
+	if(IsMulti()) {
+		for(auto* replay : { &last_replay, &new_replay }) {
+			replay->Write<uint32_t>(team_count - 2, false);
+			for(uint8_t i = 2; i < team_count; ++i) {
+				replay->Write<uint32_t>(static_cast<uint32_t>(TeamOf(i).size()), false);
+				for(auto& dueler : TeamOf(i))
+					replay->WriteData(dueler.player->name, 40, false);
+			}
+		}
+	}
 	replay_stream.clear();
-	time_limit[0] = time_limit[1] = host_info.time_limit ? (host_info.time_limit + 5) : 0;
+	std::fill(std::begin(time_limit), std::end(time_limit), static_cast<uint16_t>(host_info.time_limit ? (host_info.time_limit + 5) : 0));
 	uint64_t opt = (((uint64_t)host_info.duel_flag_low) | ((uint64_t)host_info.duel_flag_high) << 32);
 	// Team play needs 1 to 3 duelists per team and no relay
 	team_play = (opt & DUEL_TEAM_PLAY) && !relay && !players.home.empty() && players.home.size() <= 3
@@ -662,17 +761,20 @@ void GenericDuel::TPResult(DuelPlayer* dp, uint8_t tp) {
 	team_piles_dirty = false;
 	team_last_prompt_team = -1;
 	team_retries = 0;
-	team_cur_owner[0] = team_cur_owner[1] = -1;
+	std::fill(std::begin(team_cur_owner), std::end(team_cur_owner), static_cast<int8_t>(-1));
 	team_link_owner.clear();
 	team_active_link = 0;
 	team_prompt_recipients.clear();
 	team_turn_player = 0;
+	std::fill(std::begin(team_is_out), std::end(team_is_out), false);
+	std::fill(std::begin(team_surrendered), std::end(team_surrendered), false);
+	team_surrenders.clear();
 	if(host_info.no_shuffle_deck)
 		opt |= ((uint64_t)DUEL_PSEUDO_SHUFFLE);
 	OCG_Player team = { host_info.start_lp, host_info.start_hand, host_info.draw_count };
 	team_recipe_opts = { { seed[0], seed[1], seed[2], seed[3] }, opt, team, team };
 	team_recipe_cards.clear();
-	pduel = mainGame->SetupDuel(team_recipe_opts);
+	pduel = mainGame->SetupDuel(team_recipe_opts, static_cast<uint8_t>(team_count));
 	if(!host_info.no_shuffle_deck) {
 		auto rnd = Utils::GetRandomNumberGenerator();
 		IteratePlayers([&rnd](duelist& dueler) {
@@ -761,69 +863,90 @@ void GenericDuel::TPResult(DuelPlayer* dp, uint8_t tp) {
 			last_replay.Write<uint32_t>(dueler.pdeck.extra[i]->code, false);
 		}
 	}
+	for(uint8_t t = 2; t < team_count; ++t) {
+		card_info.team = card_info.con = t;
+		for(size_t j = 0; j < TeamOf(t).size(); ++j) {
+			auto& deck = TeamOf(t)[j].pdeck;
+			card_info.duelist = static_cast<uint8_t>(j);
+			for(auto* pile : { &deck.main, &deck.extra }) {
+				card_info.loc = pile == &deck.main ? LOCATION_DECK : LOCATION_EXTRA;
+				last_replay.Write<uint32_t>(static_cast<uint32_t>(pile->size()), false);
+				for(auto it = pile->rbegin(); it != pile->rend(); ++it) {
+					card_info.code = (*it)->code;
+					TeamNewCard(card_info);
+					last_replay.Write<uint32_t>((*it)->code, false);
+				}
+			}
+		}
+	}
 	last_replay.Write<uint32_t>(static_cast<uint32_t>(extracards.size()), false);
 	for (auto it = extracards.crbegin(), end = extracards.crend(); it != end; ++it) {
 		last_replay.Write<uint32_t>(*it, false);
 	}
 	last_replay.Flush();
-	uint8_t startbuf[32];
+	// MSG_START: who you are (your team; 0x10 for observers, who see the duel from the first lobby team's
+	// side), LP of two teams, Deck and Extra Deck sizes of two teams. With more teams (0x20 set) follow
+	// the number of teams and the pile sizes of the others.
+	uint8_t startbuf[32]{};
 	auto* pbuf = startbuf;
+	const uint8_t multi_flag = IsMulti() ? 0x20 : 0;
 	BufferIO::Write<uint8_t>(pbuf, MSG_START);
 	BufferIO::Write<uint8_t>(pbuf, 0);
 	BufferIO::Write<uint32_t>(pbuf, host_info.start_lp);
 	BufferIO::Write<uint32_t>(pbuf, host_info.start_lp);
-	BufferIO::Write<uint16_t>(pbuf, pduel->DuelQueryCount(0, LOCATION_DECK));
-	BufferIO::Write<uint16_t>(pbuf, pduel->DuelQueryCount(0, LOCATION_EXTRA));
-	BufferIO::Write<uint16_t>(pbuf, pduel->DuelQueryCount(1, LOCATION_DECK));
-	BufferIO::Write<uint16_t>(pbuf, pduel->DuelQueryCount(1, LOCATION_EXTRA));
-	NetServer::SendBufferToPlayer(nullptr, STOC_GAME_MSG, startbuf, 18);
-	for(auto& dueler : players.home)
-		NetServer::ReSendToPlayer(dueler);
-	startbuf[1] = 1;
-	NetServer::SendBufferToPlayer(nullptr, STOC_GAME_MSG, startbuf, 18);
-	for(auto& dueler : players.opposing)
-		NetServer::ReSendToPlayer(dueler);
-	if(!swapped)
-		startbuf[1] = 0x10;
-	else startbuf[1] = 0x11;
-	NetServer::SendBufferToPlayer(nullptr, STOC_GAME_MSG, startbuf, 18);
+	for(uint8_t i = 0; i < team_count; ++i) {
+		if(i == 2)
+			BufferIO::Write<uint8_t>(pbuf, static_cast<uint8_t>(team_count));
+		BufferIO::Write<uint16_t>(pbuf, pduel->DuelQueryCount(i, LOCATION_DECK));
+		BufferIO::Write<uint16_t>(pbuf, pduel->DuelQueryCount(i, LOCATION_EXTRA));
+	}
+	const size_t start_size = pbuf - startbuf;
+	for(uint8_t i = 0; i < team_count; ++i) {
+		startbuf[1] = multi_flag | i;
+		NetServer::SendBufferToPlayer(nullptr, STOC_GAME_MSG, startbuf, start_size);
+		ResendToTeam(i);
+	}
+	const uint8_t first_lobby_team = IsMulti() ? static_cast<uint8_t>((team_count - first_team) % team_count) : swapped ? 1 : 0;
+	startbuf[1] = 0x10 | multi_flag | first_lobby_team;
+	NetServer::SendBufferToPlayer(nullptr, STOC_GAME_MSG, startbuf, start_size);
 	for(auto& obs : observers)
 		NetServer::ReSendToPlayer(obs);
-	packets_cache.emplace_back(startbuf, 18);
-	std::memcpy(team_start_buf, startbuf, sizeof(team_start_buf));
-	startbuf[1] = 0;
-	replay_stream.emplace_back(startbuf, 17);
+	packets_cache.emplace_back(startbuf, start_size);
+	team_start_buf.assign(startbuf, startbuf + start_size);
+	startbuf[1] = multi_flag;
+	replay_stream.emplace_back(startbuf, start_size - 1);
 	if(team_play) {
 		// Tell each client which duelist of its team it is (its index matches the index its deck was
 		// loaded with) and every duelist's name, for the duelist-choice prompts.
-		// Layout: MSG_TEAM_INFO, my duelist index, 6 x name[20] (3 per core team), teams swapped
-		// (core team 0 is lobby team 2), duelists in core team 0, duelists in core team 1
+		// Layout: MSG_TEAM_INFO, my duelist index, 3 x name[20] per core team, the lobby team that is core
+		// team 0 (with two teams: 1 if they are swapped), then the number of duelists of each core team
 		constexpr size_t NAME = 20 * sizeof(uint16_t);
-		uint8_t info[2 + 6 * NAME + 3]{};
+		const size_t names = 3 * team_count * NAME;
+		std::vector<uint8_t> info(2 + names + 1 + team_count);
 		info[0] = MSG_TEAM_INFO;
-		info[2 + 6 * NAME] = swapped ? 1 : 0;
-		for(uint8_t team = 0; team < 2; ++team) {
+		info[2 + names] = IsMulti() ? first_team : swapped ? 1 : 0;
+		for(uint8_t team = 0; team < team_count; ++team) {
 			auto& members = TeamOf(team);
 			const bool empty_team = PracticeTeam() == team;
-			info[2 + 6 * NAME + 1 + team] = empty_team ? 0 : static_cast<uint8_t>(members.size());
+			info[2 + names + 1 + team] = empty_team ? 0 : static_cast<uint8_t>(members.size());
 			for(size_t j = 0; j < members.size() && j < 3 && !empty_team; ++j)
-				std::memcpy(info + 2 + (team * 3 + j) * NAME, members[j].player->name, NAME);
+				std::memcpy(&info[2 + (team * 3 + j) * NAME], members[j].player->name, NAME);
 		}
-		for(uint8_t team = 0; team < 2; ++team) {
+		for(uint8_t team = 0; team < team_count; ++team) {
 			auto& members = TeamOf(team);
 			for(size_t j = 0; j < members.size(); ++j) {
 				info[1] = static_cast<uint8_t>(j);
-				NetServer::SendBufferToPlayer(members[j].player, STOC_GAME_MSG, info, sizeof(info));
+				NetServer::SendBufferToPlayer(members[j].player, STOC_GAME_MSG, info);
 			}
 		}
 		info[1] = 0xff;
 		for(auto& obs : observers)
-			NetServer::SendBufferToPlayer(obs, STOC_GAME_MSG, info, sizeof(info));
+			NetServer::SendBufferToPlayer(obs, STOC_GAME_MSG, info);
 	}
-	PseudoRefreshDeck(0);
-	PseudoRefreshDeck(1);
-	RefreshExtra(0);
-	RefreshExtra(1);
+	for(uint8_t t = 0; t < team_count; ++t)
+		PseudoRefreshDeck(t);
+	for(uint8_t t = 0; t < team_count; ++t)
+		RefreshExtra(t);
 	new_replay.WriteStream(replay_stream);
 	// Team play undo: the recordings up to here are the duel's fixed start
 	team_last_replay_size = last_replay.RecordedSize();
@@ -858,11 +981,22 @@ void GenericDuel::Process() {
 void GenericDuel::DuelEndProc() {
 	EndDuel();
 	packets_cache.clear();
-	int winc[3] = { 0, 0, 0 };
+	int winc[5] = {};
 	for(size_t i = 0; i < match_result.size(); ++i)
 		winc[match_result[i]]++;
+	if(!team_gone.empty()) {
+		// Somebody left while the others played on: this room is over
+		NetServer::SendPacketToPlayer(nullptr, STOC_DUEL_END);
+		ResendToAll();
+		duel_stage = DUEL_STAGE_END;
+		event_del(etimer);
+		// A moment later, so that the result still reaches everybody
+		const timeval soon{ 0, 500000 };
+		event_base_once(NetServer::GetEventBase(), -1, EV_TIMEOUT, [](evutil_socket_t, short, void*) { NetServer::StopServer(); }, nullptr, &soon);
+		return;
+	}
 	int minvictories = (int)std::ceil(best_of / 2.0);
-	if(match_kill || (winc[0] >= minvictories || winc[1] >= minvictories) || (int)match_result.size() >= best_of) {
+	if(match_kill || *std::max_element(winc, winc + team_count) >= minvictories || (int)match_result.size() >= best_of) {
 		seeking_rematch = true;
 		NetServer::SendPacketToPlayer(nullptr, STOC_WAITING_REMATCH);
 		ResendToAll();
@@ -892,6 +1026,11 @@ void GenericDuel::DuelEndProc() {
 void GenericDuel::Surrender(DuelPlayer* dp) {
 	/*if((players.home.size() + players.opposing.size()) != 2 || (players.home.front() != dp && players.opposing.front() != dp) || !pduel)
 		return;*/
+	if(IsMulti()) {
+		if(pduel && dp->type < SeatCount())
+			SurrenderTeam(TeamOfPlayer(dp), 0);
+		return;
+	}
 	if(pduel) {
 		uint8_t wbuf[3];
 		uint32_t player = dp->type < players.home_size ? 0 : 1;
@@ -906,30 +1045,105 @@ void GenericDuel::Surrender(DuelPlayer* dp) {
 		event_del(etimer);
 	}
 }
+// Three or four teams: a team gives up, runs out of time or has left. The server passes for it until the
+// engine takes it out; the others play on, unless only one of them is left.
+void GenericDuel::SurrenderTeam(uint8_t team, uint8_t reason) {
+	if(!pduel || team >= team_count || team_surrendered[team] || team_is_out[team])
+		return;
+	team_surrendered[team] = true;
+	int remaining = 0;
+	uint8_t winner = 0;
+	for(uint8_t i = 0; i < team_count; ++i) {
+		if(!team_surrendered[i] && !team_is_out[i]) {
+			++remaining;
+			winner = i;
+		}
+	}
+	if(remaining <= 1) {
+		uint8_t wbuf[3] = { MSG_WIN, RawTeam(winner), reason };
+		NetServer::SendBufferToPlayer(nullptr, STOC_GAME_MSG, wbuf, 3);
+		ResendToAll();
+		replay_stream.emplace_back(wbuf, 2);
+		match_result.push_back(winner);
+		DuelEndProc();
+		return;
+	}
+	RecordSurrender(team);
+	team_surrenders.push_back({ team_responses.size(), team });
+	const bool asked = team_prompt_open == team;
+	CancelUndo();
+	if(!asked)
+		return;
+	// Its open prompt is answered by the server from here on
+	if(team_takeover_timer)
+		event_del(team_takeover_timer);
+	static constexpr uint8_t taken = MSG_TEAM_PROMPT_TAKEN;
+	for(auto& dueler : TeamOf(team)) {
+		dueler.player->state = 0xff;
+		NetServer::SendPacketToPlayer(dueler.player, STOC_GAME_MSG, taken);
+	}
+	SendTeamPrompt(team, team_last_prompt);
+}
+void GenericDuel::RecordSurrender(uint8_t team) {
+	last_replay.Write<uint8_t>(0, false);
+	last_replay.Write<uint8_t>(0xc0 | team, false);
+	pduel->DuelSurrenderTeam(team);
+}
+// Someone left a duel of three or four teams: teammates still there play on with that duelist's cards
+void GenericDuel::DuelistLeft(DuelPlayer* dp) {
+	const auto team = TeamOfPlayer(dp);
+	team_gone.push_back(*dp);
+	auto* stand_in = &team_gone.back();
+	stand_in->bev = nullptr;
+	stand_in->state = 0xff;
+	auto& members = TeamOf(team);
+	bool anyone = false;
+	for(auto& dueler : members) {
+		if(dueler.player == dp)
+			dueler.player = stand_in; // keeps the Deck
+		anyone = anyone || dueler.player->bev;
+	}
+	if(cur_player[team] == dp)
+		cur_player[team] = stand_in;
+	awaiting_team_sync.erase(dp);
+	team_show_partner.erase(dp);
+	const bool was_asked = team_prompt_recipients.erase(dp) != 0;
+	NetServer::DisconnectPlayer(dp);
+	if(!anyone) {
+		SurrenderTeam(team, 4);
+		return;
+	}
+	// The open prompt was only this duelist's: their teammates get it
+	if(was_asked && team_prompt_recipients.empty() && team_prompt_open == team) {
+		team_prompt_recipients.insert(stand_in);
+		if(team_undo_pending < 0)
+			TeamTakeover();
+	}
+}
 #define SEND(to) NetServer::SendCoreUtilsPacketToPlayer(to, STOC_GAME_MSG, packet)
 // Prompts and private info: to the active duelist, or in team play to both duelists of the team
-#define SEND_TEAM(team) do { 	if(team_play) { 		SEND(nullptr); 		for(auto& team_dueler : TeamOf(team)) 			NetServer::ReSendToPlayer(team_dueler); 	} else { 		SEND(cur_player[team]); 	} } while(0)
+#define SEND_TEAM(team) do { 	if(team_play) { 		SEND(nullptr); 		for(auto& team_dueler : TeamOf(TeamIndex(team))) 			NetServer::ReSendToPlayer(team_dueler); 	} else { 		SEND(cur_player[TeamIndex(team)]); 	} } while(0)
 void GenericDuel::BeforeParsing(const CoreUtils::Packet& packet, [[maybe_unused]] int& return_value, [[maybe_unused]] bool& record, bool& record_last) {
 	const auto* pbuf = packet.data();
 	switch(packet.message) {
 	case MSG_SELECT_BATTLECMD:
 	case MSG_SELECT_IDLECMD: {
-		RefreshMzone(0);
-		RefreshMzone(1);
-		RefreshSzone(0);
-		RefreshSzone(1);
-		RefreshHand(0);
-		RefreshHand(1);
+		for(uint8_t t = 0; t < team_count; ++t)
+			RefreshMzone(t);
+		for(uint8_t t = 0; t < team_count; ++t)
+			RefreshSzone(t);
+		for(uint8_t t = 0; t < team_count; ++t)
+			RefreshHand(t);
 		RefreshTeamPiles();
 		record_last = true;
 		break;
 	}
 	case MSG_SELECT_CHAIN:
 	case MSG_NEW_TURN: {
-		RefreshMzone(0);
-		RefreshMzone(1);
-		RefreshSzone(0);
-		RefreshSzone(1);
+		for(uint8_t t = 0; t < team_count; ++t)
+			RefreshMzone(t);
+		for(uint8_t t = 0; t < team_count; ++t)
+			RefreshSzone(t);
 		record_last = true;
 		break;
 	}
@@ -947,7 +1161,7 @@ void GenericDuel::BeforeParsing(const CoreUtils::Packet& packet, [[maybe_unused]
 void GenericDuel::Sending(CoreUtils::Packet& packet, int& return_value, bool& record, [[maybe_unused]] bool& record_last) {
 	uint8_t& message = packet.message;
 	uint32_t type, count;
-	uint8_t player;
+	uint8_t player; // as the engine names it, see TeamIndex
 	uint8_t* pbufw;
 	auto* pbuf = packet.data();
 	switch (message) {
@@ -964,7 +1178,7 @@ void GenericDuel::Sending(CoreUtils::Packet& packet, int& return_value, bool& re
 		}
 		SEND(nullptr);
 		ResendToAll();
-		match_result.push_back(2);
+		match_result.push_back(DRAW);
 		return_value = 2;
 		break;
 	}
@@ -987,7 +1201,7 @@ void GenericDuel::Sending(CoreUtils::Packet& packet, int& return_value, bool& re
 		case 9:
 		case 11: {
 			SEND(nullptr);
-			ResendToAll(cur_player[player]);
+			ResendToAll(cur_player[TeamIndex(player)]);
 			break;
 		}
 		case 10:
@@ -1000,8 +1214,7 @@ void GenericDuel::Sending(CoreUtils::Packet& packet, int& return_value, bool& re
 		}
 		case 200: {
 			SEND(nullptr);
-			for(auto& dueler : (player == 0) ? players.home : players.opposing)
-				NetServer::ReSendToPlayer(dueler);
+			ResendToTeam(TeamIndex(player));
 		}
 		}
 		break;
@@ -1010,7 +1223,7 @@ void GenericDuel::Sending(CoreUtils::Packet& packet, int& return_value, bool& re
 	case MSG_SELECT_IDLECMD: {
 		player = BufferIO::Read<uint8_t>(pbuf);
 		if(team_play)
-			SendTeamPrompt(player, packet);
+			SendTeamPrompt(TeamIndex(player), packet);
 		else {
 			WaitforResponse(player);
 			SEND_TEAM(player);
@@ -1024,8 +1237,10 @@ void GenericDuel::Sending(CoreUtils::Packet& packet, int& return_value, bool& re
 		type = BufferIO::Read<uint8_t>(pbuf);
 		SEND(nullptr);
 		ResendToAll();
-		if(player > 1)
-			match_result.push_back(2);
+		if(IsMulti())
+			player = player >= 8 ? TeamIndex(player) : DRAW;
+		if(player >= team_count)
+			match_result.push_back(DRAW);
 		else
 			match_result.push_back(player);
 		return_value = 2;
@@ -1049,7 +1264,7 @@ void GenericDuel::Sending(CoreUtils::Packet& packet, int& return_value, bool& re
 	case MSG_ANNOUNCE_NUMBER: {
 		player = BufferIO::Read<uint8_t>(pbuf);
 		if(team_play)
-			SendTeamPrompt(player, packet);
+			SendTeamPrompt(TeamIndex(player), packet);
 		else {
 			WaitforResponse(player);
 			SEND_TEAM(player);
@@ -1070,7 +1285,7 @@ void GenericDuel::Sending(CoreUtils::Packet& packet, int& return_value, bool& re
 				BufferIO::Write<uint32_t>(pbufw, 0);
 		}
 		if(team_play)
-			SendTeamPrompt(player, packet);
+			SendTeamPrompt(TeamIndex(player), packet);
 		else {
 			WaitforResponse(player);
 			SEND_TEAM(player);
@@ -1092,7 +1307,7 @@ void GenericDuel::Sending(CoreUtils::Packet& packet, int& return_value, bool& re
 				BufferIO::Write<uint32_t>(pbufw, 0);
 		}
 		if(team_play)
-			SendTeamPrompt(player, packet);
+			SendTeamPrompt(TeamIndex(player), packet);
 		else {
 			WaitforResponse(player);
 			SEND_TEAM(player);
@@ -1121,7 +1336,7 @@ void GenericDuel::Sending(CoreUtils::Packet& packet, int& return_value, bool& re
 				BufferIO::Write<uint32_t>(pbufw, 0);
 		}
 		if(team_play)
-			SendTeamPrompt(player, packet);
+			SendTeamPrompt(TeamIndex(player), packet);
 		else {
 			WaitforResponse(player);
 			SEND_TEAM(player);
@@ -1156,15 +1371,11 @@ void GenericDuel::Sending(CoreUtils::Packet& packet, int& return_value, bool& re
 		player = BufferIO::Read<uint8_t>(pbuf);
 		count = BufferIO::Read<uint32_t>(pbuf);
 		SEND(nullptr);
-		for(auto& dueler : (player == 0) ? players.home : players.opposing)
-			NetServer::ReSendToPlayer(dueler);
+		ResendToTeam(TeamIndex(player));
 		for(uint32_t i = 0; i < count; ++i)
 			BufferIO::Write<uint32_t>(pbuf, 0);
 		SEND(nullptr);
-		for(auto& dueler : (player == 1) ? players.home : players.opposing)
-			NetServer::ReSendToPlayer(dueler);
-		for(auto& obs : observers)
-			NetServer::ReSendToPlayer(obs);
+		ResendToOthers(TeamIndex(player));
 		packets_cache.push_back(packet);
 		break;
 	}
@@ -1175,15 +1386,11 @@ void GenericDuel::Sending(CoreUtils::Packet& packet, int& return_value, bool& re
 		CoreUtils::loc_info current = CoreUtils::ReadLocInfo(pbuf, false);
 		player = current.controler;
 		SEND(nullptr);
-		for(auto& dueler : (player == 0) ? players.home : players.opposing)
-			NetServer::ReSendToPlayer(dueler);
+		ResendToTeam(TeamIndex(player));
 		if (!(current.location & (LOCATION_GRAVE + LOCATION_OVERLAY)) && ((current.location & (LOCATION_DECK + LOCATION_HAND)) || (current.position & POS_FACEDOWN)))
 			BufferIO::Write<uint32_t>(pbufw, 0);
 		SEND(nullptr);
-		for(auto& dueler : (player == 1) ? players.home : players.opposing)
-			NetServer::ReSendToPlayer(dueler);
-		for(auto& obs : observers)
-			NetServer::ReSendToPlayer(obs);
+		ResendToOthers(TeamIndex(player));
 		packets_cache.push_back(packet);
 		break;
 	}
@@ -1203,14 +1410,10 @@ void GenericDuel::Sending(CoreUtils::Packet& packet, int& return_value, bool& re
 			ResendToAll();
 		} else {
 			auto player = current.controler;
-			for(auto& dueler : (player == 0) ? players.home : players.opposing)
-				NetServer::ReSendToPlayer(dueler);
+			ResendToTeam(TeamIndex(player));
 			BufferIO::Write<uint32_t>(pbufw, 0);
 			SEND(nullptr);
-			for(auto& dueler : (player == 1) ? players.home : players.opposing)
-				NetServer::ReSendToPlayer(dueler);
-			for(auto& obs : observers)
-				NetServer::ReSendToPlayer(obs);
+			ResendToOthers(TeamIndex(player));
 		}
 		packets_cache.push_back(packet);
 		break;
@@ -1220,8 +1423,7 @@ void GenericDuel::Sending(CoreUtils::Packet& packet, int& return_value, bool& re
 		count = BufferIO::Read<uint32_t>(pbuf);
 		pbufw = pbuf;
 		SEND(nullptr);
-		for(auto& dueler : (player == 0) ? players.home : players.opposing)
-			NetServer::ReSendToPlayer(dueler);
+		ResendToTeam(TeamIndex(player));
 		for(uint32_t i = 0; i < count; ++i) {
 			/*uint32_t code = */BufferIO::Read<uint32_t>(pbufw);
 			uint32_t pos = BufferIO::Read<uint32_t>(pbufw);
@@ -1232,10 +1434,7 @@ void GenericDuel::Sending(CoreUtils::Packet& packet, int& return_value, bool& re
 			}
 		}
 		SEND(nullptr);
-		for(auto& dueler : (player == 1) ? players.home : players.opposing)
-			NetServer::ReSendToPlayer(dueler);
-		for(auto& obs : observers)
-			NetServer::ReSendToPlayer(obs);
+		ResendToOthers(TeamIndex(player));
 		packets_cache.push_back(packet);
 		break;
 	}
@@ -1252,8 +1451,7 @@ void GenericDuel::Sending(CoreUtils::Packet& packet, int& return_value, bool& re
 		uint32_t hcount = BufferIO::Read<uint32_t>(pbuf);
 		pbufw = pbuf + 4;
 		SEND(nullptr);
-		for(auto& dueler : (player == 0) ? players.home : players.opposing)
-			NetServer::ReSendToPlayer(dueler);
+		ResendToTeam(TeamIndex(player));
 		for (uint32_t i = 0; i < (hcount + ecount); ++i) {
 			/*int code = */BufferIO::Read<uint32_t>(pbufw);
 			int pos = BufferIO::Read<uint32_t>(pbufw);
@@ -1264,10 +1462,7 @@ void GenericDuel::Sending(CoreUtils::Packet& packet, int& return_value, bool& re
 			}
 		}
 		SEND(nullptr);
-		for(auto& dueler : (player == 1) ? players.home : players.opposing)
-			NetServer::ReSendToPlayer(dueler);
-		for(auto& obs : observers)
-			NetServer::ReSendToPlayer(obs);
+		ResendToOthers(TeamIndex(player));
 		packets_cache.push_back(packet);
 		break;
 	}
@@ -1320,18 +1515,18 @@ void GenericDuel::AfterParsing(const CoreUtils::Packet& packet, [[maybe_unused]]
 		break;
 	}
 	case MSG_REVERSE_DECK: {
-		PseudoRefreshDeck(0);
-		PseudoRefreshDeck(1);
+		for(uint8_t t = 0; t < team_count; ++t)
+			PseudoRefreshDeck(t);
 		break;
 	}
 	case MSG_SHUFFLE_SET_CARD: {
 		int loc = BufferIO::Read<uint8_t>(pbuf);
-		RefreshLocation(0, 0x3181fff, loc);
-		RefreshLocation(1, 0x3181fff, loc);
+		for(uint8_t t = 0; t < team_count; ++t)
+			RefreshLocation(t, 0x3181fff, static_cast<uint8_t>(loc));
 		break;
 	}
 	case MSG_NEW_TURN: {
-		time_limit[0] = time_limit[1] = host_info.time_limit ? (host_info.time_limit + 5) : 0;
+		std::fill(std::begin(time_limit), std::end(time_limit), static_cast<uint16_t>(host_info.time_limit ? (host_info.time_limit + 5) : 0));
 		turn_count++;
 		break;
 	}
@@ -1345,18 +1540,18 @@ void GenericDuel::AfterParsing(const CoreUtils::Packet& packet, [[maybe_unused]]
 	case MSG_CHAIN_SOLVED:
 	case MSG_CHAIN_END: {
 		if(message == MSG_CHAIN_END){
-			PseudoRefreshDeck(0);
-			PseudoRefreshDeck(1);
+			for(uint8_t t = 0; t < team_count; ++t)
+				PseudoRefreshDeck(t);
 		}
-		RefreshMzone(0);
-		RefreshMzone(1);
+		for(uint8_t t = 0; t < team_count; ++t)
+			RefreshMzone(t);
 		if(message != MSG_DAMAGE_STEP_START && message != MSG_DAMAGE_STEP_END) {
-			RefreshSzone(0);
-			RefreshSzone(1);
+			for(uint8_t t = 0; t < team_count; ++t)
+				RefreshSzone(t);
 		}
 		if(message == MSG_NEW_PHASE || message == MSG_CHAINED || message == MSG_CHAIN_END) {
-			RefreshHand(0);
-			RefreshHand(1);
+			for(uint8_t t = 0; t < team_count; ++t)
+				RefreshHand(t);
 		}
 		break;
 	}
@@ -1402,17 +1597,17 @@ void GenericDuel::AfterParsing(const CoreUtils::Packet& packet, [[maybe_unused]]
 		}
 		PseudoRefreshDeck(player);
 		RefreshExtra(player);
-		RefreshMzone(0, 0x3181fff);
-		RefreshMzone(1, 0x3181fff);
-		RefreshSzone(0, 0x3781fff);
-		RefreshSzone(1, 0x3781fff);
-		RefreshHand(0);
-		RefreshHand(1);
+		for(uint8_t t = 0; t < team_count; ++t)
+			RefreshMzone(t, 0x3181fff);
+		for(uint8_t t = 0; t < team_count; ++t)
+			RefreshSzone(t, 0x3781fff);
+		for(uint8_t t = 0; t < team_count; ++t)
+			RefreshHand(t);
 		break;
 	}
 	case MSG_RELOAD_FIELD: {
-		RefreshExtra(0);
-		RefreshExtra(1);
+		for(uint8_t t = 0; t < team_count; ++t)
+			RefreshExtra(t);
 		break;
 	}
 	case MSG_MATCH_KILL: {
@@ -1458,7 +1653,7 @@ uint8_t GenericDuel::TeamActionStarter(DuelPlayer* dp, const uint8_t* data, uint
 		std::memcpy(&chain_pick, data, sizeof(chain_pick));
 	if(answered != MSG_SELECT_IDLECMD && answered != MSG_SELECT_BATTLECMD && !(answered == MSG_SELECT_CHAIN && chain_pick >= 0))
 		return 0xff;
-	const uint8_t team = dp->type < players.home_size ? 0 : 1;
+	const uint8_t team = TeamOfPlayer(dp);
 	auto& members = TeamOf(team);
 	for(size_t j = 0; j < members.size(); ++j) {
 		if(members[j].player == dp)
@@ -1483,7 +1678,7 @@ void GenericDuel::GetResponse(DuelPlayer* dp, void* pdata, uint32_t len) {
 	GetAtPos(dp->type).player->state = 0xff;
 	if(team_play) {
 		// First answer wins: close the prompt for the teammate too
-		const uint8_t team = dp->type < players.home_size ? 0 : 1;
+		const uint8_t team = TeamOfPlayer(dp);
 		if(team_takeover_timer)
 			event_del(team_takeover_timer);
 		team_prompt_recipients.clear();
@@ -1509,7 +1704,8 @@ void GenericDuel::GetResponse(DuelPlayer* dp, void* pdata, uint32_t len) {
 			ResendToAll();
 		}
 		for(auto& teammate : TeamOf(team)) {
-			if(teammate.player == dp)
+			// Nobody else was asked if the server answered, and stand-ins have nothing to close
+			if(teammate.player == dp || !teammate.player->bev || IsAutoTeam(static_cast<int8_t>(team)))
 				continue;
 			// Only CTOS_TEAM_SYNC is accepted from them now, so a stale answer is dropped
 			teammate.player->state = CTOS_TEAM_SYNC;
@@ -1569,10 +1765,9 @@ void GenericDuel::WaitforResponse(uint8_t playerid) {
 	NetServer::SendPacketToPlayer(nullptr, STOC_GAME_MSG, msg);
 	if(team_play) {
 		// Everyone except the prompted team is told to wait
-		for(auto& dueler : TeamOf(1 - playerid))
-			NetServer::ReSendToPlayer(dueler);
-		for(auto& obs : observers)
-			NetServer::ReSendToPlayer(obs);
+		ResendToOthers(playerid);
+		if(team_surrendered[playerid])
+			ResendToTeam(playerid);
 	} else {
 		IteratePlayers([&player=cur_player[playerid]](DuelPlayer* dueler) {
 			if(dueler != player)
@@ -1581,7 +1776,7 @@ void GenericDuel::WaitforResponse(uint8_t playerid) {
 	}
 	if(host_info.time_limit) {
 		STOC_TimeLimit sctl;
-		sctl.player = playerid;
+		sctl.player = RawTeam(playerid);
 		sctl.left_time = std::max<int32_t>(time_limit[playerid] - 5, 0);
 		NetServer::SendPacketToPlayer(nullptr, STOC_TIME_LIMIT, sctl);
 		IteratePlayers(NetServer::ReSendToPlayer);
@@ -1590,7 +1785,7 @@ void GenericDuel::WaitforResponse(uint8_t playerid) {
 	if(team_play) {
 		team_prompt_open = static_cast<int8_t>(playerid);
 		for(auto& dueler : TeamOf(playerid)) {
-			if(!awaiting_team_sync.count(dueler.player) && TeamIsRecipient(dueler.player))
+			if(!awaiting_team_sync.count(dueler.player) && TeamIsRecipient(dueler.player) && !team_surrendered[playerid])
 				dueler.player->state = CTOS_RESPONSE;
 		}
 	} else {
@@ -1605,23 +1800,27 @@ void GenericDuel::TeamTrack(const CoreUtils::Packet& packet) {
 	switch(packet.message) {
 	case MSG_NEW_TURN:
 		if(size >= 1)
-			team_turn_player = d[0] & 1;
-		team_cur_owner[0] = team_cur_owner[1] = -1;
+			team_turn_player = TeamIndex(d[0]);
+		std::fill(std::begin(team_cur_owner), std::end(team_cur_owner), static_cast<int8_t>(-1));
 		break;
 	case MSG_NEW_PHASE:
 		// Nobody has started anything in the new phase yet: its prompts are shared
-		team_cur_owner[0] = team_cur_owner[1] = -1;
+		std::fill(std::begin(team_cur_owner), std::end(team_cur_owner), static_cast<int8_t>(-1));
 		break;
 	case MSG_CHAINING: {
 		// code(4) loc_info(10) controller(1) location(1) sequence(4) description(8) chain count(4)
 		if(size < 32)
 			break;
-		const uint8_t team = d[14] & 1;
+		const uint8_t team = TeamIndex(d[14]) & 3;
 		uint32_t count; std::memcpy(&count, d + 28, sizeof(count));
 		team_link_owner[count] = { team, team_cur_owner[team] };
 		team_active_link = count;
 		break;
 	}
+	case MSG_TEAM_OUT:
+		if(size >= 1)
+			team_is_out[TeamIndex(d[0]) & 3] = true;
+		break;
 	case MSG_CHAIN_SOLVING:
 		if(size >= 1)
 			team_active_link = d[0];
@@ -1655,12 +1854,14 @@ int8_t GenericDuel::TeamPromptOwner(uint8_t team, uint8_t message) const {
 // are not theirs. A hidden teammate is told to wait, and gets the prompt if the owner has not
 // answered within 30 seconds.
 void GenericDuel::SendTeamPrompt(uint8_t team, const CoreUtils::Packet& packet) {
-	if(practice && static_cast<int8_t>(team) == PracticeTeam()) {
+	if(IsAutoTeam(static_cast<int8_t>(team))) {
 		PracticeRespond(team, packet);
 		return;
 	}
-	const int8_t owner = TeamPromptOwner(team, packet.message);
+	int8_t owner = TeamPromptOwner(team, packet.message);
 	auto& members = TeamOf(team);
+	if(owner >= 0 && (static_cast<size_t>(owner) >= members.size() || !members[owner].player->bev))
+		owner = -1; // that duelist left
 	team_prompt_recipients.clear();
 	std::vector<DuelPlayer*> waiting;
 	for(size_t j = 0; j < members.size(); ++j) {
@@ -1716,6 +1917,11 @@ void GenericDuel::TeamTakeover() {
 void GenericDuel::PracticeRespond(uint8_t team, const CoreUtils::Packet& packet) {
 	const auto* d = packet.data();
 	const auto size = packet.buff_size();
+	if(IsMulti() && team_surrendered[team] && AnswerForLeavingTeam(packet)) {
+		WaitforResponse(team);
+		SchedulePracticeAnswer();
+		return;
+	}
 	int32_t answer;
 	switch(packet.message) {
 	case MSG_SELECT_IDLECMD:
@@ -1732,14 +1938,99 @@ void GenericDuel::PracticeRespond(uint8_t team, const CoreUtils::Packet& packet)
 		break;
 	default:
 		// Anything else the empty team would decide (e.g. "your opponent chooses"): the practising team answers
-		SendTeamPrompt(static_cast<uint8_t>(team == 0 ? 1 : 0), packet);
+		// (or, for a team that gave up, the next team still playing)
+		for(uint8_t i = 1; i < team_count; ++i) {
+			const auto next = static_cast<uint8_t>((team + i) % team_count);
+			if(!IsAutoTeam(static_cast<int8_t>(next)) && !team_is_out[next]) {
+				SendTeamPrompt(next, packet);
+				break;
+			}
+		}
 		return;
 	}
 	WaitforResponse(team);
-	if(NetServer::muted)
-		return; // rebuilding the duel for an undo: the answers are fed directly
 	const auto* bytes = reinterpret_cast<const uint8_t*>(&answer);
 	practice_answer.assign(bytes, bytes + sizeof(answer));
+	SchedulePracticeAnswer();
+}
+// A team that gave up leaves at the engine's next check. Until then its choices are the plainest legal
+// ones: asking another team would show them a prompt about cards that are not theirs.
+bool GenericDuel::AnswerForLeavingTeam(const CoreUtils::Packet& packet) {
+	const auto* d = packet.data();
+	const auto* const end = d + packet.buff_size();
+	std::vector<uint8_t> out;
+	auto put = [&out](auto value) {
+		const auto* bytes = reinterpret_cast<const uint8_t*>(&value);
+		out.insert(out.end(), bytes, bytes + sizeof(value));
+	};
+	auto put_first = [&put](uint32_t count) {
+		put(int32_t{ 0 });
+		put(count);
+		for(uint32_t i = 0; i < count; ++i)
+			put(i);
+	};
+	++d; // the team asked
+	switch(packet.message) {
+	case MSG_SELECT_EFFECTYN:
+	case MSG_SELECT_YESNO:
+	case MSG_SELECT_OPTION:
+	case MSG_ANNOUNCE_NUMBER:
+		put(int32_t{ 0 });
+		break;
+	case MSG_SELECT_CARD:
+	case MSG_SELECT_TRIBUTE: {
+		const bool cancelable = BufferIO::Read<uint8_t>(d) != 0;
+		const auto min = BufferIO::Read<uint32_t>(d);
+		if(cancelable)
+			put(int32_t{ -1 });
+		else if(packet.message == MSG_SELECT_CARD)
+			put_first(min);
+		else
+			return false; // some monsters count as two Tributes
+		break;
+	}
+	case MSG_SELECT_POSITION: {
+		BufferIO::Read<uint32_t>(d);
+		const auto positions = BufferIO::Read<uint8_t>(d);
+		put(static_cast<uint32_t>(positions & (~positions + 1)));
+		break;
+	}
+	case MSG_SELECT_PLACE:
+	case MSG_SELECT_DISFIELD: {
+		const auto count = std::max<uint8_t>(1, BufferIO::Read<uint8_t>(d));
+		BufferIO::Read<uint32_t>(d);
+		int found = 0;
+		for(auto teams = BufferIO::Read<uint8_t>(d); teams > 0 && d + 3 <= end; --teams) {
+			const auto side = BufferIO::Read<uint8_t>(d);
+			const auto blocked = BufferIO::Read<uint16_t>(d);
+			for(uint8_t zone = 0; zone < 16 && found < count; ++zone) {
+				if(zone == 7 || (blocked & (1 << zone)))
+					continue;
+				put(side);
+				put(static_cast<uint8_t>(zone < 8 ? LOCATION_MZONE : LOCATION_SZONE));
+				put(static_cast<uint8_t>(zone % 8));
+				++found;
+			}
+		}
+		if(found < count)
+			return false;
+		break;
+	}
+	case MSG_SORT_CARD:
+	case MSG_SORT_CHAIN:
+		put(int8_t{ -1 });
+		break;
+	default:
+		return false;
+	}
+	practice_answer = std::move(out);
+	return true;
+}
+void GenericDuel::SchedulePracticeAnswer() {
+	if(NetServer::muted) {
+		practice_answer.clear();
+		return; // rebuilding the duel for an undo: the answers are fed directly
+	}
 	if(!practice_timer)
 		practice_timer = event_new(NetServer::GetEventBase(), -1, EV_TIMEOUT, PracticeTimer, this);
 	timeval delay{ 0, 300000 };
@@ -1747,11 +2038,11 @@ void GenericDuel::PracticeRespond(uint8_t team, const CoreUtils::Packet& packet)
 }
 void GenericDuel::PracticeTimer(evutil_socket_t, short, void* arg) {
 	auto* sd = static_cast<GenericDuel*>(arg);
-	if(!sd->pduel || sd->practice_answer.empty() || sd->team_prompt_open != sd->PracticeTeam())
+	if(!sd->pduel || sd->practice_answer.empty() || !sd->IsAutoTeam(sd->team_prompt_open))
 		return; // the prompt is gone (duel over, or the duel was rebuilt)
 	auto answer = std::move(sd->practice_answer);
 	sd->practice_answer.clear();
-	sd->GetResponse(&sd->practice_bot, answer.data(), static_cast<uint32_t>(answer.size()));
+	sd->GetResponse(sd->TeamOf(static_cast<uint8_t>(sd->team_prompt_open)).front().player, answer.data(), static_cast<uint32_t>(answer.size()));
 }
 void GenericDuel::TeamPromptPref(DuelPlayer* dp, uint8_t show) {
 	team_show_partner[dp] = show != 0;
@@ -1769,7 +2060,7 @@ void GenericDuel::TeamSendToAll(void* buffer, size_t len) {
 void GenericDuel::TeamUndo(DuelPlayer* dp, uint8_t kind) {
 	if(!team_play || !pduel)
 		return;
-	const uint8_t team = dp->type < players.home_size ? 0 : 1;
+	const uint8_t team = TeamOfPlayer(dp);
 	uint8_t actor = 0xff;
 	{
 		auto& members = TeamOf(team);
@@ -1792,6 +2083,7 @@ void GenericDuel::TeamUndo(DuelPlayer* dp, uint8_t kind) {
 			return;
 		}
 		team_undo_pending = static_cast<int8_t>(team);
+		team_undo_accepted = 0;
 		// Freeze the requesting team until the opponents decide
 		if(team_takeover_timer)
 			event_del(team_takeover_timer);
@@ -1799,20 +2091,34 @@ void GenericDuel::TeamUndo(DuelPlayer* dp, uint8_t kind) {
 			dueler.player->state = 0xff;
 		uint8_t ask[4] = { MSG_TEAM_UNDO, TEAM_UNDO_ASK, team, actor };
 		NetServer::SendBufferToPlayer(nullptr, STOC_GAME_MSG, ask, sizeof(ask));
-		for(auto& dueler : TeamOf(1 - team))
-			NetServer::ReSendToPlayer(dueler);
+		for(uint8_t i = 0; i < team_count; ++i) {
+			if(i != team && !team_is_out[i] && !team_surrendered[i])
+				ResendToTeam(i);
+		}
 		ask[1] = TEAM_UNDO_WAITING;
 		NetServer::SendBufferToPlayer(nullptr, STOC_GAME_MSG, ask, sizeof(ask));
 		for(auto& dueler : TeamOf(team))
 			NetServer::ReSendToPlayer(dueler);
 		// Practice: there is nobody to ask, the stand-in accepts
-		if(PracticeTeam() == 1 - team)
+		if(practice && PracticeTeam() == 1 - team)
 			TeamUndo(&practice_bot, 1);
 		return;
 	}
 	// An answer from the opposing team
 	if(team_undo_pending < 0 || team == team_undo_pending || (kind != 1 && kind != 2))
 		return;
+	if(IsMulti()) {
+		// Every opposing team still playing has to agree; one refusal is enough to reject
+		if(team_is_out[team] || team_surrendered[team])
+			return;
+		team_undo_accepted |= 1 << team;
+		if(kind == 1) {
+			for(uint8_t i = 0; i < team_count; ++i) {
+				if(i != team_undo_pending && !team_is_out[i] && !team_surrendered[i] && !(team_undo_accepted & (1 << i)))
+					return;
+			}
+		}
+	}
 	const uint8_t requester = static_cast<uint8_t>(team_undo_pending);
 	team_undo_pending = -1;
 	uint8_t result[4] = { MSG_TEAM_UNDO, kind == 1 ? TEAM_UNDO_ACCEPTED : TEAM_UNDO_REJECTED, team, actor };
@@ -1826,6 +2132,17 @@ void GenericDuel::TeamUndo(DuelPlayer* dp, uint8_t kind) {
 	team_undo_points.pop_back();
 	TeamRebuildTo(point);
 	TeamResync();
+}
+// A team gave up while an undo was being decided: the undo is off
+void GenericDuel::CancelUndo() {
+	if(team_undo_pending < 0)
+		return;
+	const uint8_t requester = static_cast<uint8_t>(team_undo_pending);
+	team_undo_pending = -1;
+	uint8_t result[4] = { MSG_TEAM_UNDO, TEAM_UNDO_REJECTED, requester, 0xff };
+	TeamSendToAll(result, sizeof(result));
+	if(!team_surrendered[requester])
+		SendTeamPrompt(requester, team_last_prompt);
 }
 // Rebuild the duel from its recipe and replay the first `responses` answers, without sending anything.
 // The engine is deterministic (same seed, cards and answers), so this lands exactly where the duel
@@ -1841,27 +2158,35 @@ void GenericDuel::TeamRebuildTo(size_t responses) {
 	players.opposing_iterator = players.opposing.end() - 1;
 	cur_player[0] = players.home_iterator->player;
 	cur_player[1] = players.opposing_iterator->player;
+	std::fill(std::begin(team_is_out), std::end(team_is_out), false);
 	team_prompt_open = -1;
 	awaiting_team_sync.clear();
 	team_piles_dirty = false;
 	team_last_prompt_team = -1;
 	team_retries = 0;
-	team_cur_owner[0] = team_cur_owner[1] = -1;
+	std::fill(std::begin(team_cur_owner), std::end(team_cur_owner), static_cast<int8_t>(-1));
 	team_link_owner.clear();
 	team_active_link = 0;
 	team_prompt_recipients.clear();
 	team_turn_player = 0;
 	last_replay.TruncateRecord(team_last_replay_size);
 	new_replay.TruncateRecord(team_new_replay_size);
-	pduel = mainGame->SetupDuel(team_recipe_opts);
+	pduel = mainGame->SetupDuel(team_recipe_opts, static_cast<uint8_t>(team_count));
 	for(auto info : team_recipe_cards)
 		pduel->DuelNewCard(&info);
-	packets_cache.emplace_back(team_start_buf, sizeof(team_start_buf));
-	RefreshExtra(0);
-	RefreshExtra(1);
+	packets_cache.emplace_back(team_start_buf.data(), team_start_buf.size());
+	for(uint8_t t = 0; t < team_count; ++t)
+		RefreshExtra(t);
 	replay_stream.clear();
 	pduel->StartDuel();
 	size_t fed = 0;
+	for(auto& point : team_surrenders)
+		point.response = std::min(point.response, responses);
+	size_t given_up = 0;
+	auto give_up = [&] {
+		for(; given_up < team_surrenders.size() && team_surrenders[given_up].response <= fed; ++given_up)
+			RecordSurrender(team_surrenders[given_up].team);
+	};
 	for(;;) {
 		const auto engFlag = pduel->DuelProcess();
 		int stop = 0;
@@ -1875,6 +2200,7 @@ void GenericDuel::TeamRebuildTo(size_t responses) {
 			RefreshTeamPiles();
 		}
 		if(stop == 1) {
+			give_up();
 			if(fed >= responses)
 				break;
 			TeamSetActor(team_response_actors[fed]);
@@ -1899,27 +2225,26 @@ void GenericDuel::TeamResync() {
 	auto catchup = [this](DuelPlayer* p, uint8_t seat) {
 		char on = 1;
 		NetServer::SendPacketToPlayer(p, STOC_CATCHUP, on);
-		uint8_t start[sizeof(team_start_buf)];
-		std::memcpy(start, team_start_buf, sizeof(start));
+		auto start = team_start_buf;
 		start[1] = seat;
-		NetServer::SendBufferToPlayer(p, STOC_GAME_MSG, start, sizeof(start));
+		NetServer::SendBufferToPlayer(p, STOC_GAME_MSG, start);
 		for(size_t i = 1; i < packets_cache.size(); ++i)
 			NetServer::SendCoreUtilsPacketToPlayer(p, STOC_GAME_MSG, packets_cache[i]);
 		char off = 0;
 		NetServer::SendPacketToPlayer(p, STOC_CATCHUP, off);
 	};
-	for(auto& dueler : players.home)
-		catchup(dueler.player, 0);
-	for(auto& dueler : players.opposing)
-		catchup(dueler.player, 1);
+	for(uint8_t i = 0; i < team_count; ++i) {
+		for(auto& dueler : TeamOf(i))
+			catchup(dueler.player, IsMulti() ? 0x20 | i : i);
+	}
 	for(auto* obs : observers)
 		catchup(obs, team_start_buf[1]);
-	RefreshMzone(0);
-	RefreshMzone(1);
-	RefreshSzone(0);
-	RefreshSzone(1);
-	RefreshHand(0);
-	RefreshHand(1);
+	for(uint8_t t = 0; t < team_count; ++t)
+		RefreshMzone(t);
+	for(uint8_t t = 0; t < team_count; ++t)
+		RefreshSzone(t);
+	for(uint8_t t = 0; t < team_count; ++t)
+		RefreshHand(t);
 	RefreshTeamPiles();
 	if(team_last_prompt_team >= 0)
 		SendTeamPrompt(static_cast<uint8_t>(team_last_prompt_team), team_last_prompt);
@@ -1928,7 +2253,7 @@ void GenericDuel::TeamSync(DuelPlayer* dp) {
 	if(!team_play || !awaiting_team_sync.erase(dp))
 		return;
 	// Their client is now in step with the server: let them answer any prompt open for their team
-	const uint8_t team = dp->type < players.home_size ? 0 : 1;
+	const uint8_t team = TeamOfPlayer(dp);
 	dp->state = (team_prompt_open == team && TeamIsRecipient(dp)) ? CTOS_RESPONSE : 0xff;
 }
 void GenericDuel::TimeConfirm([[maybe_unused]] DuelPlayer* dp) {
@@ -1951,7 +2276,7 @@ void GenericDuel::RefreshSzone(uint8_t player, uint32_t flag) {
 void GenericDuel::RefreshTeamPiles() {
 	if(!team_play)
 		return;
-	for(uint8_t p = 0; p < 2; ++p) {
+	for(uint8_t p = 0; p < team_count; ++p) {
 		RefreshLocation(p, QUERY_DUELIST, LOCATION_DECK);
 		RefreshExtra(p);
 	}
@@ -1966,9 +2291,10 @@ void GenericDuel::RefreshExtra(uint8_t player, uint32_t flag) {
 	RefreshLocation(player, flag, LOCATION_EXTRA);
 }
 void GenericDuel::RefreshLocation(uint8_t player, uint32_t flag, uint8_t location) {
+	player = TeamIndex(player);
 	std::vector<uint8_t> buffer;
 	BufferIO::insert_value<uint8_t>(buffer, MSG_UPDATE_DATA);
-	BufferIO::insert_value<uint8_t>(buffer, player);
+	BufferIO::insert_value<uint8_t>(buffer, RawTeam(player));
 	BufferIO::insert_value<uint8_t>(buffer, location);
 	uint32_t len = 0;
 	if(team_play)
@@ -1983,21 +2309,18 @@ void GenericDuel::RefreshLocation(uint8_t player, uint32_t flag, uint8_t locatio
 	buffer.resize(3);
 	query.GenerateBuffer(buffer, true);
 	NetServer::SendBufferToPlayer(nullptr, STOC_GAME_MSG, buffer);
-	for(auto& dueler : (player == 0) ? players.home : players.opposing)
-		NetServer::ReSendToPlayer(dueler);
+	ResendToTeam(TeamIndex(player));
 	buffer.resize(3);
 	query.GeneratePublicBuffer(buffer);
 	NetServer::SendBufferToPlayer(nullptr, STOC_GAME_MSG, buffer);
-	for(auto& dueler : (player == 1) ? players.home : players.opposing)
-		NetServer::ReSendToPlayer(dueler);
-	for(auto pit = observers.begin(); pit != observers.end(); ++pit)
-		NetServer::ReSendToPlayer(*pit);
+	ResendToOthers(player);
 	packets_cache.emplace_back(buffer.data(), buffer.size());
 }
 void GenericDuel::RefreshSingle(uint8_t player, uint8_t location, uint8_t sequence, uint32_t flag) {
+	player = TeamIndex(player);
 	std::vector<uint8_t> buffer;
 	BufferIO::insert_value<uint8_t>(buffer, MSG_UPDATE_CARD);
-	BufferIO::insert_value<uint8_t>(buffer, player);
+	BufferIO::insert_value<uint8_t>(buffer, RawTeam(player));
 	BufferIO::insert_value<uint8_t>(buffer, location);
 	BufferIO::insert_value<uint8_t>(buffer, sequence);
 	uint32_t len = 0;
@@ -2013,21 +2336,18 @@ void GenericDuel::RefreshSingle(uint8_t player, uint8_t location, uint8_t sequen
 	buffer.resize(4);
 	query.GenerateBuffer(buffer, false, true);
 	NetServer::SendBufferToPlayer(nullptr, STOC_GAME_MSG, buffer);
-	for(auto& dueler : (player == 0) ? players.home : players.opposing)
-		NetServer::ReSendToPlayer(dueler);
+	ResendToTeam(TeamIndex(player));
 	buffer.resize(4);
 	query.GenerateBuffer(buffer, true, true);
 	NetServer::SendBufferToPlayer(nullptr, STOC_GAME_MSG, buffer);
-	for(auto& dueler : (player == 1) ? players.home : players.opposing)
-		NetServer::ReSendToPlayer(dueler);
-	for(auto pit = observers.begin(); pit != observers.end(); ++pit)
-		NetServer::ReSendToPlayer(*pit);
+	ResendToOthers(player);
 	packets_cache.emplace_back(buffer.data(), buffer.size());
 }
 void GenericDuel::PseudoRefreshDeck(uint8_t player, uint32_t flag) {
+	player = TeamIndex(player);
 	std::vector<uint8_t> buffer;
 	BufferIO::insert_value<uint8_t>(buffer, MSG_UPDATE_DATA);
-	BufferIO::insert_value<uint8_t>(buffer, player);
+	BufferIO::insert_value<uint8_t>(buffer, RawTeam(player));
 	BufferIO::insert_value<uint8_t>(buffer, LOCATION_DECK);
 	uint32_t len = 0;
 	OCG_QueryInfo info{ flag, player, LOCATION_DECK };
@@ -2040,6 +2360,16 @@ void GenericDuel::PseudoRefreshDeck(uint8_t player, uint32_t flag) {
 }
 void GenericDuel::GenericTimer([[maybe_unused]] evutil_socket_t fd, [[maybe_unused]] short events, void* arg) {
 	GenericDuel* sd = static_cast<GenericDuel*>(arg);
+	if(sd->IsMulti()) {
+		const auto team = sd->team_prompt_open;
+		if(!sd->pduel || !sd->host_info.time_limit || team < 0 || sd->IsAutoTeam(team) || sd->team_undo_pending >= 0)
+			return;
+		if(sd->grace_period >= 0)
+			sd->grace_period--;
+		else if(sd->time_limit[team] == 0 || --sd->time_limit[team] == 0)
+			sd->SurrenderTeam(static_cast<uint8_t>(team), 3);
+		return;
+	}
 	if(sd->last_response < 2 && sd->cur_player[sd->last_response]->state == CTOS_RESPONSE) {
 		if(sd->grace_period >= 0) {
 			sd->grace_period--;

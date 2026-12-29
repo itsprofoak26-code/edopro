@@ -40,6 +40,9 @@ public:
 	static void Pause(bool is_pause, bool is_step);
 	static bool ReadReplayResponse();
 	static int ReplayThread();
+	static void SetReplayTeams(Replay& replay);
+	// The engine's number for a team
+	static uint8_t RawTeam(int team);
 	static int OldReplayThread();
 	static bool StartDuel();
 	static void EndDuel();

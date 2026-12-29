@@ -302,7 +302,7 @@ bool MenuHandler::OnEvent(const irr::SEvent& event) {
 			case BUTTON_HP_KICK: {
 				CTOS_Kick csk;
 				csk.pos = 0;
-				while (csk.pos < 6 && mainGame->btnHostPrepKick[csk.pos] != caller)
+				while (csk.pos < Game::MAX_SEATS && mainGame->btnHostPrepKick[csk.pos] != caller)
 					csk.pos++;
 				DuelClient::SendPacketToServer(CTOS_HS_KICK, csk);
 				break;
@@ -696,12 +696,15 @@ bool MenuHandler::OnEvent(const irr::SEvent& event) {
 				time_t curtime = replay.pheader.base.timestamp;
 				repinfo.append(epro::format(L"{:%Y/%m/%d %H:%M:%S}\n", epro::localtime(curtime)));
 				const auto& names = replay.GetPlayerNames();
-				for(int i = 0; i < replay.GetPlayersCount(0); i++) {
-					repinfo.append(names[i] + L"\n");
-				}
-				repinfo.append(L"===VS===\n");
-				for(int i = 0; i < replay.GetPlayersCount(1); i++) {
-					repinfo.append(names[i + replay.GetPlayersCount(0)] + L"\n");
+				size_t shown = 0;
+				for(int team = 0; team < replay.GetTeamCount(); ++team) {
+					if(team > 0)
+						repinfo.append(L"===VS===\n");
+					// The third and fourth team are as large as the first
+					// and there is only room for one row per team when there are more than two
+					const int count = replay.GetPlayersCount(team < 2 ? team : 0);
+					for(int i = 0; i < count && shown < names.size(); ++i)
+						repinfo.append(names[shown++] + (replay.GetTeamCount() > 2 && i < count - 1 ? L", " : L"\n"));
 				}
 				if(replay.GetTurnsCount())
 					repinfo.append(epro::format(L"\n{}: {}", gDataManager->GetSysString(2009), replay.GetTurnsCount()));
@@ -964,6 +967,11 @@ bool MenuHandler::OnEvent(const irr::SEvent& event) {
 		}
 		case irr::gui::EGET_COMBO_BOX_CHANGED: {
 			switch (id) {
+			case COMBOBOX_HOST_MODE: {
+				// Three teams are all of the first number's size
+				mainGame->ebTeam2->setEnabled(mainGame->cbHostMode->getSelected() != Game::HOST_MODE_THREE_WAY);
+				break;
+			}
 			case COMBOBOX_DUEL_RULE: {
 				auto setDeckSizes = [&](const DeckSizes& size) {
 					mainGame->ebMainMin->setText(epro::to_wstring<int>(size.main.min).data());

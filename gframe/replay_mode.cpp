@@ -74,6 +74,26 @@ void ReplayMode::Pause(bool is_pause, bool is_step) {
 		mainGame->actionSignal.Set();
 	}
 }
+// How many teams a replay has, and everyone's names (in the engine's order of teams)
+void ReplayMode::SetReplayTeams(Replay& replay) {
+	auto& info = mainGame->dInfo;
+	mainGame->SetMultiSides(static_cast<uint8_t>(replay.GetTeamCount()));
+	const auto& names = replay.GetPlayerNames();
+	info.team1 = replay.GetPlayersCount(0);
+	info.team2 = info.IsMulti() ? static_cast<int>(names.size()) - info.team1 : replay.GetPlayersCount(1);
+	info.selfnames.assign(names.begin(), names.begin() + info.team1);
+	info.opponames.assign(names.begin() + info.team1, names.end());
+	if(!info.IsMulti())
+		return;
+	const size_t size = std::max(info.team1, 1);
+	for(uint8_t team = 0; team < info.team_count; ++team) {
+		info.team_sizes[team] = static_cast<uint8_t>(size);
+		for(size_t duelist = 0; duelist < 3; ++duelist) {
+			const size_t index = team * size + duelist;
+			info.team_names[team][duelist] = (duelist < size && index < names.size()) ? names[index] : L"";
+		}
+	}
+}
 int ReplayMode::ReplayThread() {
 	Utils::SetThreadName("ReplayMode");
 	mainGame->dInfo.isReplay = true;
@@ -85,20 +105,14 @@ int ReplayMode::ReplayThread() {
 	mainGame->dInfo.isHandTest = !!(replay_header.base.flag & REPLAY_HAND_TEST);
 	mainGame->dInfo.compat_mode = !(replay_header.base.flag & REPLAY_LUA64);
 	mainGame->dInfo.legacy_race_size = GET_CORE_VERSION_MAJOR(replay_header.base.version) < 10;
-	mainGame->dInfo.team1 = cur_replay.GetPlayersCount(0);
-	mainGame->dInfo.team2 = cur_replay.GetPlayersCount(1);
-	mainGame->dInfo.current_player[0] = 0;
-	mainGame->dInfo.current_player[1] = 0;
-	if(!mainGame->dInfo.isRelay)
+	SetReplayTeams(cur_replay);
+	for(auto& current : mainGame->dInfo.current_player) current = 0;
+	if(!mainGame->dInfo.isRelay && !mainGame->dInfo.IsMulti())
 		mainGame->dInfo.current_player[1] = mainGame->dInfo.team2 - 1;
-	const auto& names = cur_replay.GetPlayerNames();
-	const auto first_oppo_player = names.begin() + mainGame->dInfo.team1;
-	mainGame->dInfo.selfnames.assign(names.begin(), first_oppo_player);
-	mainGame->dInfo.opponames.assign(first_oppo_player, names.end());
 	mainGame->dInfo.duel_params = cur_replay.params.duel_flags;
 	mainGame->dInfo.duel_field = mainGame->GetMasterRule(mainGame->dInfo.duel_params);
 	matManager.SetActiveVertices(mainGame->dInfo.HasFieldFlag(DUEL_3_COLUMNS_FIELD),
-								 !mainGame->dInfo.HasFieldFlag(DUEL_SEPARATE_PZONE));
+								 !mainGame->dInfo.HasFieldFlag(DUEL_SEPARATE_PZONE), mainGame->dInfo.team_count);
 	mainGame->SetPhaseButtons();
 	auto& current_stream = cur_replay.packets_stream;
 	if(!current_stream.size()) {
@@ -184,9 +198,8 @@ void ReplayMode::Restart(bool refresh) {
 	mainGame->dInfo.isStarted = false;
 	mainGame->dInfo.turn = 0;
 	mainGame->dField.Clear();
-	mainGame->dInfo.current_player[0] = 0;
-	mainGame->dInfo.current_player[1] = 0;
-	if(!mainGame->dInfo.isRelay) {
+	for(auto& current : mainGame->dInfo.current_player) current = 0;
+	if(!mainGame->dInfo.isRelay && !mainGame->dInfo.IsMulti()) {
 		if(mainGame->dInfo.isFirst)
 			mainGame->dInfo.current_player[1] = mainGame->dInfo.team2 - 1;
 		else

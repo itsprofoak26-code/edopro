@@ -66,6 +66,7 @@ namespace ygo {
 class GitRepo;
 
 struct DuelInfo {
+	static constexpr int MAX_TEAMS = 4;
 	bool isInDuel;
 	bool isStarted;
 	bool isReplay;
@@ -81,18 +82,30 @@ struct DuelInfo {
 	bool compat_mode;
 	bool legacy_race_size;
 	bool is_shuffling;
-	int current_player[2];
-	int lp[2];
+	// Per side of the board: 0 is ours (at the bottom), then the other teams in turn order
+	int current_player[MAX_TEAMS]{};
+	int lp[MAX_TEAMS]{};
 	int startlp;
 	int duel_field;
 	uint64_t duel_params;
 	// Team play: this client's duelist index in its team (0xff = not a team-play duelist, e.g. observer)
 	uint8_t team_duelist{ 0xff };
-	std::wstring team_names[2][3];          // team play: names by core team and duelist
-	uint8_t team_sizes[2]{ 2, 2 };          // team play: duelists per core team (0 = empty practice team)
-	uint8_t team_actor[2]{ 0xff, 0xff };    // team play: last teammate who answered, per core team
+	// Three or four teams (Team Play only): every other duel has two
+	uint8_t team_count{ 2 };
+	uint8_t my_team{ 0 };                   // three or four teams: core team shown at the bottom
+	uint8_t first_team{ 0 };                // lobby team that is core team 0
+	uint8_t turn_team{ 0xff };              // three or four teams: core team whose turn it is
+	bool battle_token[MAX_TEAMS]{};         // three or four teams, per side: safe from direct attacks
+	bool team_out[MAX_TEAMS]{};             // three or four teams, per side: out of the duel
+	bool IsMulti() const { return team_count > 2; }
+	int LobbyTeam(uint8_t core_team) const { return (core_team + first_team) % team_count + 1; }
+	// An observer's seat number, which must not be one a duelist can have
+	uint8_t ObserverType() const { return IsMulti() ? 0xf : 7; }
+	bool IsObserver() const { return player_type >= ObserverType(); }
+	std::wstring team_names[MAX_TEAMS][3];          // team play: names by core team and duelist
+	uint8_t team_sizes[MAX_TEAMS]{ 2, 2 };        // team play: duelists per core team (0 = empty practice team)
+	uint8_t team_actor[MAX_TEAMS]{ 0xff, 0xff, 0xff, 0xff };   // team play: last teammate who answered, per core team
 	bool team_practice{ false };            // team play: practice room, nobody on the second team
-	bool team_swapped{ false };             // team play: core team 0 is lobby team 2
 	bool team_turn_mine{ false };           // team play: it is our team's turn
 	// Team play hand view: 0 = my hand, 1..n-1 = a teammate's hand, n = all (n = duelists in my team)
 	uint8_t team_hand_view{ 0 };
@@ -103,12 +116,12 @@ struct DuelInfo {
 	int best_of;
 	std::vector<std::wstring> selfnames;
 	std::vector<std::wstring> opponames;
-	std::wstring strLP[2];
+	std::wstring strLP[MAX_TEAMS];
 	std::wstring vic_string;
 	uint8_t player_type;
 	uint8_t time_player;
 	uint16_t time_limit;
-	uint16_t time_left[2];
+	uint16_t time_left[MAX_TEAMS]{};
 	DiscordWrapper::DiscordSecret secret;
 	bool isReplaySwapped;
 	bool HasFieldFlag(uint64_t flag) const {
@@ -217,7 +230,7 @@ struct host_creation_panel_elements {
 	irr::gui::IGUIComboBox* cbHostLFList;
 	// How teammates play: see HOST_MODE_*
 	irr::gui::IGUIComboBox* cbHostMode;
-	enum HostMode : int { HOST_MODE_TEAM_PLAY, HOST_MODE_TAG, HOST_MODE_RELAY };
+	enum HostMode : int { HOST_MODE_TEAM_PLAY, HOST_MODE_THREE_WAY, HOST_MODE_TAG, HOST_MODE_RELAY };
 	irr::gui::IGUIButton* btnHandView; // team play: cycles my hand / partner hand / both
 	irr::gui::IGUIButton* btnPartnerPrompts; // team play: show / hide my teammate's prompts (local)
 	irr::gui::IGUIButton* btnTeamUndo; // team play: ask the opponents to undo our last action
@@ -268,6 +281,7 @@ struct host_creation_panel_elements {
 
 struct host_panel_elements {
 	//host panel
+	static constexpr int MAX_SEATS = 12;
 	irr::gui::IGUIWindow* wHostPrepare;
 	irr::gui::IGUIWindow* wHostPrepareR;
 	irr::gui::IGUIWindow* wHostPrepareL;
@@ -276,9 +290,9 @@ struct host_panel_elements {
 	irr::gui::IGUIButton* btnHostPrepDuelist;
 	irr::gui::IGUIButton* btnHostPrepWindBot;
 	irr::gui::IGUIButton* btnHostPrepOB;
-	irr::gui::IGUIStaticText* stHostPrepDuelist[6];
-	irr::gui::IGUICheckBox* chkHostPrepReady[6];
-	irr::gui::IGUIButton* btnHostPrepKick[6];
+	irr::gui::IGUIStaticText* stHostPrepDuelist[MAX_SEATS];
+	irr::gui::IGUICheckBox* chkHostPrepReady[MAX_SEATS];
+	irr::gui::IGUIButton* btnHostPrepKick[MAX_SEATS];
 	irr::gui::IGUIComboBox* cbDeckSelect;
 	irr::gui::IGUIStaticText* stHostPrepRule;
 	irr::gui::IGUIStaticText* stHostPrepRuleR;
@@ -596,6 +610,26 @@ public:
 	void PopupSaveWindow(epro::wstringview caption, epro::wstringview text, epro::wstringview hint);
 
 	uint8_t LocalPlayer(uint8_t player);
+	// The inverse of LocalPlayer: the core team shown on a side, as an index and as sent to the server
+	uint8_t CoreTeam(uint8_t side) const;
+	uint8_t WireTeam(uint8_t side) const;
+	int Sides() const { return dInfo.team_count; }
+	// How far a side is turned around the centre of the board
+	float SideAngle(int side) const;
+	// An offset given as seen from a side (x to its right, y towards it), turned to the board
+	irr::core::vector3df SideOffset(int side, float x, float y, float z = 0.0f) const;
+	// The same, from the centre of the board
+	irr::core::vector3df SidePoint(int side, float x, float y, float z = 0.0f) const;
+	// "Team 2", and for our own side "Your team"
+	std::wstring SideName(int side) const;
+	// Three or four teams are always seen from above
+	bool IsTopdown() const;
+	bool VerticalPhaseButtons() const;
+	void LayoutHostPrepare();
+	void SetMultiSides(uint8_t team_count);
+	irr::core::recti TeamPanelRect(int side);
+	void DrawMultiBoard();
+	void DrawTeamPanels();
 	void UpdateDuelParam();
 	void UpdateExtraRules(bool set = false);
 	int GetMasterRule(uint64_t param, uint32_t forbidden = 0, int* truerule = 0);
@@ -650,7 +684,7 @@ public:
 	void SetCentered(irr::gui::IGUIElement* elem, bool use_offset = true) const;
 	void ValidateName(irr::gui::IGUIElement* box);
 
-	DuelPtr SetupDuel(OCG_DuelOptions opts);
+	DuelPtr SetupDuel(OCG_DuelOptions opts, uint8_t team_count = 2);
 	epro::path_string FindScript(epro::path_stringview script_name, irr::io::IReadFile** retarchive = nullptr);
 	std::vector<char> FindAndReadScript(epro::stringview script_name);
 	std::vector<char> ReadScript(epro::path_stringview script_name, irr::io::IReadFile* archive = nullptr);
@@ -749,6 +783,7 @@ public:
 	bool should_reload_skin;
 	bool should_refresh_hands;
 	bool current_topdown;
+	bool multi_camera{ false };
 	bool current_keep_aspect_ratio;
 	bool needs_to_acknowledge_discord_host{ false };
 	//GUI

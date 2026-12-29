@@ -21,6 +21,7 @@ namespace ygo {
 #define REPLAY_DIRECT_SEED	0x80
 #define REPLAY_64BIT_DUELFLAG	0x100
 #define REPLAY_EXTENDED_HEADER	0x200
+#define REPLAY_MULTI_TEAM	0x400 // three or four teams: the names after the second team's follow with their own count
 
 #define REPLAY_YRP1			0x31707279
 #define REPLAY_YRPX			0x58707279
@@ -72,6 +73,8 @@ struct ReplayResponse {
 public:
 	// team play: (team << 4) | duelist who started this action, 0xff if not recorded
 	uint8_t team_actor{ 0xff };
+	// three or four teams: bit n set if team n gave up before this answer
+	uint8_t surrendered{ 0 };
 	uint8_t length;
 	std::vector<uint8_t> response;
 };
@@ -118,6 +121,8 @@ public:
 	void Rewind();
 	void Reset();
 	int GetPlayersCount(int side);
+	// Three or four teams of the same size (2 for every other duel)
+	int GetTeamCount() const { return 2 + static_cast<int>(extra_team_count); }
 	int GetTurnsCount();
 	epro::path_string GetReplayName();
 	std::unique_ptr<Replay> yrp;
@@ -157,6 +162,8 @@ private:
 	std::vector<std::wstring> players;
 	uint32_t home_count;
 	uint32_t opposing_count;
+	uint32_t extra_team_count{ 0 };
+	uint32_t extra_players_count{ 0 };
 	epro::path_string replay_name;
 	ReplayDeckList decks;
 	std::vector<uint32_t> replay_custom_rule_cards;

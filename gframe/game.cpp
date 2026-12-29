@@ -1188,10 +1188,10 @@ void Game::PopulateGameHostWindows() {
 		vsstring->setTextAlignment(irr::gui::EGUIA_UPPERLEFT, irr::gui::EGUIA_CENTER);
 		ebBestOf = env->addEditBox(WStr(gGameConfig->bestOf), Scale(285, 65, 315, 90), true, tDuelSettings, EDITBOX_NUMERIC);
 		ebBestOf->setTextAlignment(irr::gui::EGUIA_CENTER, irr::gui::EGUIA_CENTER);
-		cbHostMode = AddComboBox(env, Scale(230, 95, 370, 120), tDuelSettings);
+		cbHostMode = AddComboBox(env, Scale(230, 95, 370, 120), tDuelSettings, COMBOBOX_HOST_MODE);
 		ReloadCBHostMode();
 		cbHostMode->setSelected(HOST_MODE_TEAM_PLAY);
-		cbHostMode->setToolTipText(L"Team Play: teammates all play at the same time, each with their own hand, Deck and Extra Deck.\nTag / Relay: the official modes, one player at a time.");
+		cbHostMode->setToolTipText(L"Team Play: teammates all play at the same time, each with their own hand, Deck and Extra Deck.\n3-way: three teams of the same size (set the first number).\nTag / Relay: the official modes, one player at a time.");
 		defaultStrings.emplace_back(env->addStaticText(gDataManager->GetSysString(1237).data(), Scale(20, 100, 320, 120), false, false, tDuelSettings), 1237);
 		ebTimeLimit = env->addEditBox(WStr(gGameConfig->timeLimit), Scale(140, 95, 220, 120), true, tDuelSettings, EDITBOX_NUMERIC);
 		ebTimeLimit->setTextAlignment(irr::gui::EGUIA_CENTER, irr::gui::EGUIA_CENTER);
@@ -1382,7 +1382,7 @@ void Game::PopulateGameHostWindows() {
 	defaultStrings.emplace_back(btnHostPrepDuelist, 1251);
 	btnHostPrepWindBot = env->addButton(Scale(170, 30, 270, 55), wHostPrepare, BUTTON_HP_AI_TOGGLE, gDataManager->GetSysString(2050).data());
 	defaultStrings.emplace_back(btnHostPrepWindBot, 2050);
-	for(int i = 0; i < 6; ++i) {
+	for(int i = 0; i < MAX_SEATS; ++i) {
 		btnHostPrepKick[i] = env->addButton(Scale(10, 65 + i * 25, 30, 85 + i * 25), wHostPrepare, BUTTON_HP_KICK, L"X");
 		stHostPrepDuelist[i] = env->addStaticText(L"", Scale(40, 65 + i * 25, 240, 85 + i * 25), true, false, wHostPrepare);
 		chkHostPrepReady[i] = env->addCheckBox(false, Scale(250, 65 + i * 25, 270, 85 + i * 25), wHostPrepare, CHECKBOX_HP_READY, L"");
@@ -1936,12 +1936,14 @@ irr::core::vector3df getTarget() {
 	return { FIELD_X, 0.f, 0.f };
 }
 irr::core::vector3df getPosition() {
+	if(mainGame->dInfo.isInDuel && mainGame->dInfo.IsMulti())
+		return { FIELD_X, 0.f, 13.0f };
 	if(gGameConfig->topdown_view)
 		return { FIELD_X, 0.f, FIELD_Z * 1.4f };
 	return { FIELD_X, FIELD_Y, FIELD_Z };
 }
 irr::core::vector3df getUpVector() {
-	if(gGameConfig->topdown_view)
+	if(mainGame->IsTopdown())
 		return { 0.f, -1.f, 0.f };
 	return { 0.f, 0.f, 1.f };
 }
@@ -2076,6 +2078,11 @@ bool Game::MainLoop() {
 		atkdy = (float)sin(atkframe);
 		driver->beginScene(true, true, irr::video::SColor(0, 0, 0, 0));
 		gMutex.lock();
+		if(const bool multi = dInfo.isInDuel && dInfo.IsMulti(); multi != multi_camera) {
+			multi_camera = multi;
+			UpdateCameraPosition();
+			ResizePhaseButtons();
+		}
 		if(dInfo.isInDuel) {
 			if(dInfo.isReplay)
 				discord.UpdatePresence(DiscordWrapper::REPLAY);
@@ -2089,18 +2096,22 @@ bool Game::MainLoop() {
 				else
 					discord.UpdatePresence(DiscordWrapper::DUEL);
 			}
+			// The strongest opposing team
+			int opposing_lp = dInfo.lp[1];
+			for(int side = 2; side < Sides(); ++side)
+				opposing_lp = std::max(opposing_lp, dInfo.lp[side]);
 			if (showcardcode == 1 || showcardcode == 3)
 				gSoundManager->PlayBGM(SoundManager::BGM::WIN, gGameConfig->loopMusic);
 			else if (showcardcode == 2)
 				gSoundManager->PlayBGM(SoundManager::BGM::LOSE, gGameConfig->loopMusic);
-			else if (dInfo.lp[0] > 0 && dInfo.lp[0] <= dInfo.lp[1] / 2)
+			else if (dInfo.lp[0] > 0 && dInfo.lp[0] <= opposing_lp / 2)
 				gSoundManager->PlayBGM(SoundManager::BGM::DISADVANTAGE, gGameConfig->loopMusic);
-			else if (dInfo.lp[0] > 0 && dInfo.lp[0] >= dInfo.lp[1] * 2)
+			else if (dInfo.lp[0] > 0 && dInfo.lp[0] >= opposing_lp * 2)
 				gSoundManager->PlayBGM(SoundManager::BGM::ADVANTAGE, gGameConfig->loopMusic);
 			else
 				gSoundManager->PlayBGM(SoundManager::BGM::DUEL, gGameConfig->loopMusic);
 			auto bg_texture = imageManager.tBackGround;
-			if(current_topdown && imageManager.tBackGround_duel_topdown)
+			if((current_topdown || dInfo.IsMulti()) && imageManager.tBackGround_duel_topdown)
 				bg_texture = imageManager.tBackGround_duel_topdown;
 			DrawBackImage(bg_texture, resized);
 			DrawBackGround();
@@ -2288,7 +2299,7 @@ bool Game::MainLoop() {
 			fpsCounter->setText(epro::format(gDataManager->GetSysString(1444), fps).data());
 			fps = 0;
 			cur_time -= 1000;
-			if(dInfo.time_player == 0 || dInfo.time_player == 1)
+			if(dInfo.time_player < dInfo.team_count)
 				if(dInfo.time_left[dInfo.time_player])
 					dInfo.time_left[dInfo.time_player]--;
 		}
@@ -2917,7 +2928,7 @@ void Game::RefreshCardInfoTextPositions() {
 	stText->setRelativePosition(irr::core::recti(xLeft, offset, xRight, stText->getParent()->getAbsolutePosition().getHeight() - Scale(1)));
 }
 void Game::ClearCardInfo(int player) {
-	imgCard->setImage(imageManager.tCover[player]);
+	imgCard->setImage(imageManager.tCover[player ? 1 : 0]);
 	stName->setText(L"");
 	stInfo->setText(L"");
 	stDataInfo->setText(L"");
@@ -3092,7 +3103,84 @@ void Game::PopupSaveWindow(epro::wstringview caption, epro::wstringview text, ep
 	PopupElement(wFileSave);
 }
 uint8_t Game::LocalPlayer(uint8_t player) {
+	if(dInfo.IsMulti()) {
+		// The core numbers three or four teams from 8, so that its "no player" (2) and "both" (3) stay free
+		const uint8_t index = player >= 8 ? player - 8 : player;
+		if(index >= dInfo.team_count || (player < 8 && player > 1))
+			return player;
+		return static_cast<uint8_t>((index + dInfo.team_count - dInfo.my_team) % dInfo.team_count);
+	}
 	return dInfo.isFirst ? player : 1 - player;
+}
+uint8_t Game::CoreTeam(uint8_t side) const {
+	if(dInfo.IsMulti())
+		return static_cast<uint8_t>((side + dInfo.my_team) % dInfo.team_count);
+	return (dInfo.isFirst ? side : 1 - side) & 1;
+}
+uint8_t Game::WireTeam(uint8_t side) const {
+	return CoreTeam(side) + (dInfo.IsMulti() ? 8 : 0);
+}
+float Game::SideAngle(int side) const {
+	return 2.0f * irr::core::PI * side / dInfo.team_count;
+}
+irr::core::vector3df Game::SideOffset(int side, float x, float y, float z) const {
+	const float angle = SideAngle(side);
+	return { x * std::cos(angle) - y * std::sin(angle), x * std::sin(angle) + y * std::cos(angle), z };
+}
+irr::core::vector3df Game::SidePoint(int side, float x, float y, float z) const {
+	return SideOffset(side, x, y, z) + irr::core::vector3df(Materials::BOARD_X, 0.0f, 0.0f);
+}
+std::wstring Game::SideName(int side) const {
+	const auto name = epro::format(L"Team {}", dInfo.LobbyTeam(CoreTeam(static_cast<uint8_t>(side))));
+	if(side == 0 && !dInfo.isReplay && !dInfo.IsObserver())
+		return epro::format(L"{} (you)", name);
+	return name;
+}
+bool Game::IsTopdown() const {
+	return gGameConfig->topdown_view || (dInfo.isInDuel && dInfo.IsMulti());
+}
+bool Game::VerticalPhaseButtons() const {
+	return gGameConfig->alternative_phase_layout || dInfo.IsMulti();
+}
+// Forget the last duel's teams: call whenever a room, replay or single duel sets up its info
+void Game::SetMultiSides(uint8_t team_count) {
+	dInfo.team_count = (team_count == 3 || team_count == 4) ? team_count : 2;
+	dInfo.my_team = 0;
+	dInfo.first_team = 0;
+	dInfo.turn_team = 0xff;
+	for(int i = 0; i < DuelInfo::MAX_TEAMS; ++i) {
+		dInfo.battle_token[i] = false;
+		dInfo.team_out[i] = false;
+		dInfo.team_actor[i] = 0xff;
+	}
+}
+// The room window: a row per seat, with a gap between teams, and everything else below them
+void Game::LayoutHostPrepare() {
+	const int team1 = dInfo.team1, seats = std::min(dInfo.team1 + dInfo.team2, static_cast<int>(MAX_SEATS));
+	int extra = seats >= 5 ? 60 : 0;
+	if(dInfo.IsMulti())
+		extra = std::max(extra, 85 + (seats - 1) * 25 + 10 * (dInfo.team_count - 1) + 10 - 180);
+	const int top = std::min(120, 630 - (320 + extra));
+	btnHostPrepOB->setRelativePosition(Scale<irr::s32>(10, 180 + extra, 110, 205 + extra));
+	stHostPrepOB->setRelativePosition(Scale<irr::s32>(10, 210 + extra, 270, 230 + extra));
+	stHostPrepRule->setRelativePosition(Scale<irr::s32>(280, 30, 460, 270 + extra));
+	stDeckSelect->setRelativePosition(Scale<irr::s32>(10, 235 + extra, 110, 255 + extra));
+	cbDeckSelect->setRelativePosition(Scale<irr::s32>(120, 230 + extra, 270, 255 + extra));
+	btnHostPrepReady->setRelativePosition(Scale<irr::s32>(170, 180 + extra, 270, 205 + extra));
+	btnHostPrepNotReady->setRelativePosition(Scale<irr::s32>(170, 180 + extra, 270, 205 + extra));
+	btnHostPrepStart->setRelativePosition(Scale<irr::s32>(230, 280 + extra, 340, 305 + extra));
+	btnHostPrepCancel->setRelativePosition(Scale<irr::s32>(350, 280 + extra, 460, 305 + extra));
+	wHostPrepare->setRelativePosition(ResizeWin(270, top, 750, top + 320 + extra));
+	wHostPrepareR->setRelativePosition(ResizeWin(750, top, 950, top + 320 + extra));
+	wHostPrepareL->setRelativePosition(ResizeWin(70, top, 270, top + 320 + extra));
+	gBot.window->setRelativePosition(irr::core::vector2di(wHostPrepare->getAbsolutePosition().LowerRightCorner.X, wHostPrepare->getAbsolutePosition().UpperLeftCorner.Y));
+	for(int i = 0; i < seats; ++i) {
+		const int team = dInfo.IsMulti() ? i / std::max(team1, 1) : (i >= team1);
+		const int y = 65 + i * 25 + team * 10;
+		btnHostPrepKick[i]->setRelativePosition(Scale<irr::s32>(10, y, 30, y + 20));
+		stHostPrepDuelist[i]->setRelativePosition(Scale<irr::s32>(40, y, 240, y + 20));
+		chkHostPrepReady[i]->setRelativePosition(Scale<irr::s32>(250, y, 270, y + 20));
+	}
 }
 void Game::UpdateDuelParam() {
 	ReloadCBDuelRule();
@@ -3232,6 +3320,11 @@ int Game::GetMasterRule(uint64_t param, uint32_t forbidden, int* truerule) {
 		return 2;
 }
 void Game::ResizePhaseButtons() {
+	if(dInfo.IsMulti()) {
+		// The middle of the board is taken: a column in the free corner at the bottom right
+		wPhase->setRelativePosition(Resize(955, 425, 1005, 595));
+		return;
+	}
 	if(gGameConfig->alternative_phase_layout) {
 		wPhase->setRelativePosition(Resize(940, 80, 990, 340));
 		return;
@@ -3267,17 +3360,19 @@ void Game::ResizePhaseButtons() {
 }
 void Game::SetPhaseButtons(bool visibility) {
 	if(visibility) {
-		btnDP->setVisible(gGameConfig->alternative_phase_layout || btnDP->isSubElement());
-		btnSP->setVisible(gGameConfig->alternative_phase_layout || btnSP->isSubElement());
-		btnM1->setVisible(gGameConfig->alternative_phase_layout || btnM1->isSubElement());
-		btnM2->setVisible(gGameConfig->alternative_phase_layout || btnM2->isSubElement());
-		btnBP->setVisible(gGameConfig->alternative_phase_layout || btnBP->isSubElement());
-		btnEP->setVisible(gGameConfig->alternative_phase_layout || btnEP->isSubElement());
+		btnDP->setVisible(VerticalPhaseButtons() || btnDP->isSubElement());
+		btnSP->setVisible(VerticalPhaseButtons() || btnSP->isSubElement());
+		btnM1->setVisible(VerticalPhaseButtons() || btnM1->isSubElement());
+		btnM2->setVisible(VerticalPhaseButtons() || btnM2->isSubElement());
+		btnBP->setVisible(VerticalPhaseButtons() || btnBP->isSubElement());
+		btnEP->setVisible(VerticalPhaseButtons() || btnEP->isSubElement());
 	}
 
 	// set the phase window to the "default" size so that it's easier to
 	// work with the relative button positions by using non scaled values
-	if(gGameConfig->alternative_phase_layout)
+	if(dInfo.IsMulti())
+		wPhase->setRelativePosition({ 955, 425, 1005, 595 });
+	else if(gGameConfig->alternative_phase_layout)
 		wPhase->setRelativePosition({ 940, 80, 990, 340 });
 	else if(dInfo.HasFieldFlag(DUEL_3_COLUMNS_FIELD | DUEL_EMZONE))
 		wPhase->setRelativePosition({ 480, 290, 855, 350 });
@@ -3285,6 +3380,14 @@ void Game::SetPhaseButtons(bool visibility) {
 		wPhase->setRelativePosition({ 480, 310, 855, 330 });
 
 	auto UpdatePhaseButtons = [&] {
+		if(dInfo.IsMulti()) {
+			int y = 0;
+			for(auto* button : { btnDP, btnSP, btnM1, btnBP, btnM2, btnEP, btnShuffle }) {
+				button->setRelativePosition(irr::core::recti(0, y, 50, y + 20));
+				y += 24;
+			}
+			return;
+		}
 		if(gGameConfig->alternative_phase_layout) {
 			btnDP->setRelativePosition({ 0, 0, 50, 20 });
 			btnSP->setRelativePosition({ 0, 40, 50, 60 });
@@ -3517,6 +3620,7 @@ void Game::ReloadCBHostMode() {
 	const auto selected = cbHostMode->getSelected();
 	cbHostMode->clear();
 	cbHostMode->addItem(L"Team Play");
+	cbHostMode->addItem(L"Team Play 3-way");
 	cbHostMode->addItem(gDataManager->GetSysString(1246).data());
 	cbHostMode->addItem(gDataManager->GetSysString(1247).data());
 	if(selected >= 0)
@@ -3603,7 +3707,7 @@ void Game::ReloadElementsStrings() {
 		btnLeaveGame->setText(gDataManager->GetSysString(1306).data());
 	} else if(!dInfo.isReplay && !dInfo.isSingleMode && dInfo.player_type < (dInfo.team1 + dInfo.team2)) {
 		btnLeaveGame->setText(gDataManager->GetSysString(1351).data());
-	} else if(dInfo.player_type == 7) {
+	} else if(dInfo.IsObserver()) {
 		btnLeaveGame->setText(gDataManager->GetSysString(1350).data());
 	} else if(dInfo.isSingleMode) {
 		btnLeaveGame->setText(gDataManager->GetSysString(1210).data());
@@ -3700,19 +3804,10 @@ void Game::OnResize() {
 
 	wLanWindow->setRelativePosition(ResizeWin(220, 100, 800, 520));
 	SetCentered(wCreateHost, false);
-	if(dInfo.opponames.size() + dInfo.selfnames.size() >= 5) {
-		wHostPrepare->setRelativePosition(ResizeWin(270, 120, 750, 500));
-		wHostPrepareR->setRelativePosition(ResizeWin(750, 120, 950, 500));
-		wHostPrepareL->setRelativePosition(ResizeWin(70, 120, 270, 500));
-	} else {
-		wHostPrepare->setRelativePosition(ResizeWin(270, 120, 750, 440));
-		wHostPrepareR->setRelativePosition(ResizeWin(750, 120, 950, 440));
-		wHostPrepareL->setRelativePosition(ResizeWin(70, 120, 270, 440));
-	}
+	LayoutHostPrepare();
 	wRules->setRelativePosition(ResizeWin(630, 100, 1000, 310));
 	wReplay->setRelativePosition(ResizeWin(220, 100, 800, 520));
 	wSinglePlay->setRelativePosition(ResizeWin(220, 100, 800, 520));
-	gBot.window->setRelativePosition(irr::core::vector2di(wHostPrepare->getAbsolutePosition().LowerRightCorner.X, wHostPrepare->getAbsolutePosition().UpperLeftCorner.Y));
 
 	wHand->setRelativePosition(ResizeWin(500, 450, 825, 605));
 	wFTSelect->setRelativePosition(ResizeWin(550, 240, 780, 340));
@@ -3937,7 +4032,7 @@ bool Game::LoadScript(const Duel* pduel, epro::stringview script_name) {
 	auto buf = FindAndReadScript(script_name);
 	return buf.size() && pduel->LoadScript(buf.data(), static_cast<uint32_t>(buf.size()), script_name.data());
 }
-DuelPtr Game::SetupDuel(OCG_DuelOptions opts) {
+DuelPtr Game::SetupDuel(OCG_DuelOptions opts, uint8_t team_count) {
 	opts.cardReader = DataManager::CardReader;
 	opts.payload1 = gDataManager;
 	opts.scriptReader = ScriptReader;
@@ -3947,6 +4042,9 @@ DuelPtr Game::SetupDuel(OCG_DuelOptions opts) {
 	opts.enableUnsafeLibraries = 1;
 	auto pduel = ocgcore->CreateDuel(&opts);
 	if(!pduel)
+		return nullptr;
+	// Before any script or card: the scripts get their three- or four-team versions
+	if(team_count > 2 && !pduel->DuelSetTeamCount(team_count))
 		return nullptr;
 	LoadScript(pduel.get(), "constant.lua");
 	LoadScript(pduel.get(), "utility.lua");
@@ -4075,7 +4173,7 @@ uint8_t Game::TeamHandViewDuelist() const {
 	return 0xff;
 }
 void Game::UpdateHandViewButton() {
-	const uint8_t my_team = LocalPlayer(0) & 1;
+	const uint8_t my_team = CoreTeam(0);
 	const uint8_t size = dInfo.team_sizes[my_team];
 	if(dInfo.team_hand_view == 0)
 		btnHandView->setText(L"Hand: Mine");

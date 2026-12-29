@@ -12,6 +12,19 @@
 #include "fmt.h"
 
 namespace ygo {
+template<typename T>
+inline void DrawShadowTextPos(irr::gui::CGUITTFont* font, const T& text, const irr::core::recti& shadowposition, const irr::core::recti& mainposition,
+					   irr::video::SColor color = 0xffffffff, irr::video::SColor shadowcolor = 0xff000000, bool hcenter = false, bool vcenter = false, const irr::core::recti* clip = nullptr) {
+	font->drawustring(text, shadowposition, shadowcolor, hcenter, vcenter, clip);
+	font->drawustring(text, mainposition, color, hcenter, vcenter, clip);
+}
+//We don't want multiple function signatures per argument combination
+template<typename T, typename... Args>
+ForceInline void DrawShadowText(irr::gui::CGUITTFont* font, const T& text, const irr::core::recti& shadowposition, const irr::core::recti& padding, Args&&... args) {
+	const irr::core::recti position(shadowposition.UpperLeftCorner.X + padding.UpperLeftCorner.X, shadowposition.UpperLeftCorner.Y + padding.UpperLeftCorner.Y,
+									shadowposition.LowerRightCorner.X + padding.LowerRightCorner.X, shadowposition.LowerRightCorner.Y + padding.LowerRightCorner.Y);
+	DrawShadowTextPos(font, text, shadowposition, position, std::forward<Args>(args)...);
+}
 void Game::DrawSelectionLine(const Materials::QuadVertex vec, bool strip, int width, irr::video::SColor color) {
 	driver->setMaterial(matManager.mOutLine);
 	if(strip && !gGameConfig->dotted_lines) {
@@ -34,6 +47,117 @@ void Game::DrawSelectionLine(const Materials::QuadVertex vec, bool strip, int wi
 	} else {
 		const std::array<irr::core::vector3df, 4> pos{ vec[0].Pos, vec[1].Pos, vec[3].Pos, vec[2].Pos };
 		driver->draw3DShapeW(pos.data(), static_cast<irr::u32>(pos.size()), color, width, strip ? linePatternGL : 0xffff);
+	}
+}
+// Every zone in the mask (see ClientField::selectable_field) that is on the board
+template<typename T>
+static void ForEachZone(uint64_t zones, T&& draw) {
+	for(int side = 0; side < mainGame->Sides(); ++side) {
+		for(int i = 0; i < 16; ++i) {
+			const auto flag = uint64_t{ 1 } << (16 * side + i);
+			if((zones & flag) && i != 7)
+				draw(i < 8 ? matManager.vFieldMzone[side][i] : matManager.getSzone()[side][i - 8], flag);
+		}
+	}
+}
+// Three or four teams: each side's colour on the board and on its panel
+static constexpr irr::u32 SIDE_COLORS[]{ 0x4aa3ff, 0xff5a50, 0x4fd070, 0xf0b840 };
+static irr::video::SColor SideColor(int side, irr::u32 alpha) {
+	return irr::video::SColor((alpha << 24) | (mainGame->dInfo.team_out[side] ? 0x707070 : SIDE_COLORS[side]));
+}
+void Game::DrawMultiBoard() {
+	// Darkened, or the zones are lost on a bright background picture
+	driver->draw2DRectangle(irr::video::SColor(0xb00a0a12), Resize(302, 0, 1024, 640));
+	driver->setTransform(irr::video::ETS_WORLD, irr::core::IdentityMatrix);
+	auto zone_material = matManager.mSelField;
+	auto DrawZone = [&](const irr::video::S3DVertex* zone, int side, irr::u32 alpha) {
+		zone_material.AmbientColor = SideColor(side, 0xff);
+		zone_material.DiffuseColor = alpha << 24;
+		driver->setMaterial(zone_material);
+		driver->drawVertexPrimitiveList(zone, 4, matManager.iRectangle, 2);
+		const irr::core::vector3df outline[]{ zone[0].Pos, zone[1].Pos, zone[3].Pos, zone[2].Pos };
+		driver->setMaterial(matManager.mOutLine);
+		driver->draw3DShapeW(outline, 4, SideColor(side, 0xd0), 1, 0xffff);
+	};
+	for(int side = 0; side < Sides(); ++side) {
+		for(int i = 0; i < 5; ++i) {
+			DrawZone(matManager.vFieldMzone[side][i], side, 0x48);
+			DrawZone(matManager.getSzone()[side][i], side, 0x28);
+		}
+		DrawZone(matManager.getSzone()[side][5], side, 0x28);
+		if(dInfo.HasFieldFlag(DUEL_EMZONE)) {
+			DrawZone(matManager.vMultiEmz[side][0], side, 0x60);
+			DrawZone(matManager.vMultiEmz[side][1], side, 0x60);
+		}
+		for(auto* pile : { matManager.getDeck()[side], matManager.getExtra()[side], matManager.getGrave()[side], matManager.getRemove()[side] })
+			DrawZone(pile, side, 0x18);
+	}
+}
+// Where a team's name, LP and duelists are shown
+irr::core::recti Game::TeamPanelRect(int side) {
+	const int rows = std::max<int>(1, dInfo.team_sizes[CoreTeam(static_cast<uint8_t>(side))]);
+	const int height = 46 + 15 * rows;
+	const bool right = side == Sides() - 1, bottom = side == 0;
+	const int x = right ? 870 : 304, y = bottom ? 614 - height : 6; // above the chat box
+	return Resize(x, y, x + 150, y + height);
+}
+void Game::DrawTeamPanels() {
+	for(int side = 0; side < Sides(); ++side) {
+		const auto core_team = CoreTeam(static_cast<uint8_t>(side));
+		const auto panel = TeamPanelRect(side);
+		const auto x1 = panel.UpperLeftCorner.X, y1 = panel.UpperLeftCorner.Y, x2 = panel.LowerRightCorner.X;
+		const bool out = dInfo.team_out[side], turn = dInfo.turn_team == core_team && !out;
+		auto Row = [&](int top, int bottom) {
+			return irr::core::recti(x1 + ResizeX(6), y1 + ResizeY(top), x2 - ResizeX(6), y1 + ResizeY(bottom));
+		};
+		// At the right end of the first row
+		auto Tag = [&](const wchar_t* text) {
+			auto row = Row(3, 19);
+			row.UpperLeftCorner.X = row.LowerRightCorner.X - static_cast<irr::s32>(textFont->getDimensionustring(text).Width);
+			return row;
+		};
+		const bool own = side == 0;
+		driver->draw2DRectangle(irr::video::SColor(turn ? 0xc0303030 : 0xa0101010), panel);
+		driver->draw2DRectangleOutline(panel, turn ? irr::video::SColor(0xffffe060) : SideColor(side, 0xff));
+		textFont->drawustring(SideName(side), Row(3, 19), SideColor(side, 0xff), false, true);
+		if(out)
+			textFont->drawustring(L"OUT", Tag(L"OUT"), 0xffff6060, false, true, &panel);
+		else if(turn)
+			textFont->drawustring(L"TURN", Tag(L"TURN"), 0xffffe060, false, true, &panel);
+		if(dInfo.battle_token[side]) {
+			// Battle Token: safe from direct attacks. Hangs on the panel's inner edge
+			const auto edge = own ? y1 - ResizeY(18) : panel.LowerRightCorner.Y;
+			const irr::core::recti badge(x1, edge, x2, edge + ResizeY(18));
+			driver->draw2DRectangle(irr::video::SColor(0xffd8a020), badge);
+			driver->draw2DRectangleOutline(badge, 0xfffff0a0);
+			textFont->drawustring(L"BATTLE TOKEN", badge, 0xff201000, true, true);
+		}
+		const auto bar = Row(21, 37);
+		driver->draw2DRectangle(irr::video::SColor(0xff202020), bar);
+		if(dInfo.lp[side] > 0) {
+			auto filled = bar;
+			const double part = std::min(1.0, dInfo.lp[side] / static_cast<double>(std::max(1, dInfo.startlp)));
+			filled.LowerRightCorner.X = bar.UpperLeftCorner.X + static_cast<irr::s32>(bar.getWidth() * part);
+			driver->draw2DRectangle(SideColor(side, 0xb0), filled);
+		}
+		driver->draw2DRectangleOutline(bar, SideColor(side, 0xff));
+		DrawShadowText(numFont, dInfo.strLP[side], bar, Resize(0, 1, 2, 0), 0xffffffff, 0xff000000, true, true);
+		if(dInfo.time_limit && !dInfo.isReplay && !dInfo.isSingleMode && !out) {
+			auto time = Row(38, 41);
+			time.LowerRightCorner.X = time.UpperLeftCorner.X + time.getWidth() * std::min<int>(dInfo.time_left[side], dInfo.time_limit) / dInfo.time_limit;
+			driver->draw2DRectangle(irr::video::SColor(0xffe0e0e0), time);
+		}
+		for(int duelist = 0; duelist < 3 && duelist < dInfo.team_sizes[core_team]; ++duelist) {
+			const bool me = side == 0 && duelist == dInfo.team_duelist && !dInfo.isReplay;
+			textFont->drawustring(dInfo.team_names[core_team][duelist], Row(42 + 15 * duelist, 57 + 15 * duelist),
+				out ? 0xff808080 : me ? 0xffffffff : 0xffc8c8c8, false, true, &panel);
+		}
+		if(lpcstring.size() && lpplayer == side) {
+			const auto badge = dInfo.battle_token[side] ? ResizeY(18) : 0;
+			const auto top = own ? y1 - badge - ResizeY(44) : panel.LowerRightCorner.Y + badge;
+			const irr::core::recti change(x1, top, x2, top + ResizeY(44));
+			DrawShadowText(lpcFont, lpcstring, change, Resize(0, 2, 2, 0), (lpcalpha << 24) | lpccolor, (lpcalpha << 24) | 0x00ffffff, true);
+		}
 	}
 }
 void Game::DrawBackGround() {
@@ -88,64 +212,26 @@ void Game::DrawBackGround() {
 	};
 
 	//draw field
-	DrawTextureRect(matManager.vField, DrawFieldSpell() ? imageManager.tFieldTransparent[three_columns][tfield] : imageManager.tField[three_columns][tfield]);
+	if(dInfo.IsMulti())
+		DrawMultiBoard();
+	else
+		DrawTextureRect(matManager.vField, DrawFieldSpell() ? imageManager.tFieldTransparent[three_columns][tfield] : imageManager.tField[three_columns][tfield]);
 
 	driver->setMaterial(matManager.mBackLine);
 	//select field
 	if((dInfo.curMsg == MSG_SELECT_PLACE || dInfo.curMsg == MSG_SELECT_DISFIELD || dInfo.curMsg == MSG_HINT) && dField.selectable_field) {
 		irr::video::SColor outline_color = skin::DUELFIELD_SELECTABLE_FIELD_OUTLINE_VAL;
-		uint32_t filter = 0x1;
-		for (int i = 0; i < 7; ++i, filter <<= 1) {
-			if (dField.selectable_field & filter)
-				DrawSelectionLine(matManager.vFieldMzone[0][i], !(dField.selected_field & filter), 2, outline_color);
-		}
-		filter = 0x100;
-		for (int i = 0; i < 8; ++i, filter <<= 1) {
-			if (dField.selectable_field & filter)
-				DrawSelectionLine(matManager.getSzone()[0][i], !(dField.selected_field & filter), 2, outline_color);
-		}
-		filter = 0x10000;
-		for (int i = 0; i < 7; ++i, filter <<= 1) {
-			if (dField.selectable_field & filter)
-				DrawSelectionLine(matManager.vFieldMzone[1][i], !(dField.selected_field & filter), 2, outline_color);
-		}
-		filter = 0x1000000;
-		for (int i = 0; i < 8; ++i, filter <<= 1) {
-			if (dField.selectable_field & filter)
-				DrawSelectionLine(matManager.getSzone()[1][i], !(dField.selected_field & filter), 2, outline_color);
-		}
+		ForEachZone(dField.selectable_field, [&](const irr::video::S3DVertex* zone, uint64_t flag) {
+			DrawSelectionLine(zone, !(dField.selected_field & flag), 2, outline_color);
+		});
 	}
 	//disabled field
 	{
 		irr::video::SColor disabled_color = skin::DUELFIELD_DISABLED_FIELD_COLOR_VAL;
-		uint32_t filter = 0x1;
-		for (int i = 0; i < 7; ++i, filter <<= 1) {
-			if (dField.disabled_field & filter) {
-				driver->draw3DLine(matManager.vFieldMzone[0][i][0].Pos, matManager.vFieldMzone[0][i][3].Pos, disabled_color);
-				driver->draw3DLine(matManager.vFieldMzone[0][i][1].Pos, matManager.vFieldMzone[0][i][2].Pos, disabled_color);
-			}
-		}
-		filter = 0x100;
-		for (int i = 0; i < 8; ++i, filter <<= 1) {
-			if (dField.disabled_field & filter) {
-				driver->draw3DLine(matManager.getSzone()[0][i][0].Pos, matManager.getSzone()[0][i][3].Pos, disabled_color);
-				driver->draw3DLine(matManager.getSzone()[0][i][1].Pos, matManager.getSzone()[0][i][2].Pos, disabled_color);
-			}
-		}
-		filter = 0x10000;
-		for (int i = 0; i < 7; ++i, filter <<= 1) {
-			if (dField.disabled_field & filter) {
-				driver->draw3DLine(matManager.vFieldMzone[1][i][0].Pos, matManager.vFieldMzone[1][i][3].Pos, disabled_color);
-				driver->draw3DLine(matManager.vFieldMzone[1][i][1].Pos, matManager.vFieldMzone[1][i][2].Pos, disabled_color);
-			}
-		}
-		filter = 0x1000000;
-		for (int i = 0; i < 8; ++i, filter <<= 1) {
-			if (dField.disabled_field & filter) {
-				driver->draw3DLine(matManager.getSzone()[1][i][0].Pos, matManager.getSzone()[1][i][3].Pos, disabled_color);
-				driver->draw3DLine(matManager.getSzone()[1][i][1].Pos, matManager.getSzone()[1][i][2].Pos, disabled_color);
-			}
-		}
+		ForEachZone(dField.disabled_field, [&](const irr::video::S3DVertex* zone, uint64_t) {
+			driver->draw3DLine(zone[0].Pos, zone[3].Pos, disabled_color);
+			driver->draw3DLine(zone[1].Pos, zone[2].Pos, disabled_color);
+		});
 	}
 	auto setAlpha = [](irr::video::SMaterial& material, const irr::video::SColor& color) {
 		uint32_t endalpha = std::round(color.getAlpha() * (selFieldAlpha - 5.0) * (0.005));
@@ -206,6 +292,8 @@ void Game::DrawLinkedZones(ClientCard* pcard) {
 		return false;
 	};
 	const int mark = pcard->link_marker;
+	// The team on the other side of an Extra Monster Zone of the hovered card's team
+	auto Across = [this](int sequence) { return (dField.hovered_controler + (sequence == 5 ? 1 : Sides() - 1)) % Sides(); };
 	ClientCard* pcard2;
 	const uint32_t three_columns = dInfo.HasFieldFlag(DUEL_3_COLUMNS_FIELD);
 	if(dField.hovered_location == LOCATION_SZONE) {
@@ -271,7 +359,7 @@ void Game::DrawLinkedZones(ClientCard* pcard) {
 				int other_mark = (dField.hovered_sequence == 2) ? LINK_MARKER_BOTTOM_RIGHT : (dField.hovered_sequence == 1) ? LINK_MARKER_BOTTOM : LINK_MARKER_BOTTOM_LEFT;
 				pcard2 = dField.mzone[dField.hovered_controler][5];
 				if (!pcard2) {
-					pcard2 = dField.mzone[1 - dField.hovered_controler][6];
+					pcard2 = dField.mzone[Across(5)][6];
 					other_mark = (dField.hovered_sequence == 2) ? LINK_MARKER_TOP_LEFT : (dField.hovered_sequence == 1) ? LINK_MARKER_TOP : LINK_MARKER_TOP_RIGHT;
 				}
 				CheckMutual(pcard2, other_mark);
@@ -283,7 +371,7 @@ void Game::DrawLinkedZones(ClientCard* pcard) {
 				int other_mark = (dField.hovered_sequence == 4) ? LINK_MARKER_BOTTOM_RIGHT : (dField.hovered_sequence == 3) ? LINK_MARKER_BOTTOM : LINK_MARKER_BOTTOM_LEFT;
 				pcard2 = dField.mzone[dField.hovered_controler][6];
 				if (!pcard2) {
-					pcard2 = dField.mzone[1 - dField.hovered_controler][5];
+					pcard2 = dField.mzone[Across(6)][5];
 					other_mark = (dField.hovered_sequence == 4) ? LINK_MARKER_TOP_LEFT : (dField.hovered_sequence == 3) ? LINK_MARKER_TOP : LINK_MARKER_TOP_RIGHT;
 				}
 				CheckMutual(pcard2, other_mark);
@@ -308,26 +396,26 @@ void Game::DrawLinkedZones(ClientCard* pcard) {
 			driver->drawVertexPrimitiveList(&matManager.vFieldMzone[dField.hovered_controler][2 + swap], 4, matManager.iRectangle, 2);
 		}
 		if (mark & LINK_MARKER_TOP_LEFT && !(three_columns && swap == 0)) {
-			pcard2 = dField.mzone[1 - dField.hovered_controler][4 - swap];
+			pcard2 = dField.mzone[Across(dField.hovered_sequence)][4 - swap];
 			CheckMutual(pcard2, LINK_MARKER_TOP_LEFT);
-			driver->drawVertexPrimitiveList(&matManager.vFieldMzone[1 - dField.hovered_controler][4 - swap], 4, matManager.iRectangle, 2);
+			driver->drawVertexPrimitiveList(&matManager.vFieldMzone[Across(dField.hovered_sequence)][4 - swap], 4, matManager.iRectangle, 2);
 		}
 		if (mark & LINK_MARKER_TOP) {
-			pcard2 = dField.mzone[1 - dField.hovered_controler][3 - swap];
+			pcard2 = dField.mzone[Across(dField.hovered_sequence)][3 - swap];
 			CheckMutual(pcard2, LINK_MARKER_TOP);
-			driver->drawVertexPrimitiveList(&matManager.vFieldMzone[1 - dField.hovered_controler][3 - swap], 4, matManager.iRectangle, 2);
+			driver->drawVertexPrimitiveList(&matManager.vFieldMzone[Across(dField.hovered_sequence)][3 - swap], 4, matManager.iRectangle, 2);
 		}
 		if (mark & LINK_MARKER_TOP_RIGHT && !(three_columns && swap == 2)) {
-			pcard2 = dField.mzone[1 - dField.hovered_controler][2 - swap];
+			pcard2 = dField.mzone[Across(dField.hovered_sequence)][2 - swap];
 			CheckMutual(pcard2, LINK_MARKER_TOP_RIGHT);
-			driver->drawVertexPrimitiveList(&matManager.vFieldMzone[1 - dField.hovered_controler][2 - swap], 4, matManager.iRectangle, 2);
+			driver->drawVertexPrimitiveList(&matManager.vFieldMzone[Across(dField.hovered_sequence)][2 - swap], 4, matManager.iRectangle, 2);
 		}
 	}
 }
 void Game::DrawCards() {
 	for(auto& pcard : dField.overlay_cards)
 		DrawCard(pcard);
-	for(int p = 0; p < 2; ++p) {
+	for(int p = 0; p < Sides(); ++p) {
 		for(auto& pcard : dField.mzone[p])
 			if(pcard)
 				DrawCard(pcard);
@@ -383,7 +471,7 @@ void Game::DrawCard(ClientCard* pcard) {
 	if(m22 < 0.99 || pcard->is_moving) {
 		auto txt = imageManager.GetTextureCard(pcard->cover, imgType::COVER);
 		if(txt == imageManager.tCover[0]) {
-			matManager.mCard.setTexture(0, imageManager.tCover[pcard->controler]);
+			matManager.mCard.setTexture(0, imageManager.tCover[pcard->controler ? 1 : 0]);
 		} else {
 			matManager.mCard.setTexture(0, imageManager.GetTextureCard(pcard->cover, imgType::COVER));
 		}
@@ -439,24 +527,11 @@ void Game::DrawCard(ClientCard* pcard) {
 		matManager.mTexture.setTexture(0, imageManager.tAttack);
 		driver->setMaterial(matManager.mTexture);
 		irr::core::matrix4 atk;
-		atk.setTranslation(pcard->curPos + irr::core::vector3df(0, (pcard->controler == 0 ? -1 : 1) * (atkdy / 4.0f + 0.35f), 0.05f));
-		atk.setRotationRadians(irr::core::vector3df(0, 0, pcard->controler == 0 ? 0 : irr::core::PI));
+		atk.setTranslation(pcard->curPos + SideOffset(pcard->controler, 0, -(atkdy / 4.0f + 0.35f), 0.05f));
+		atk.setRotationRadians(irr::core::vector3df(0, 0, SideAngle(pcard->controler)));
 		driver->setTransform(irr::video::ETS_WORLD, atk);
 		driver->drawVertexPrimitiveList(matManager.vSymbol, 4, matManager.iRectangle, 2);
 	}
-}
-template<typename T>
-inline void DrawShadowTextPos(irr::gui::CGUITTFont* font, const T& text, const irr::core::recti& shadowposition, const irr::core::recti& mainposition,
-					   irr::video::SColor color = 0xffffffff, irr::video::SColor shadowcolor = 0xff000000, bool hcenter = false, bool vcenter = false, const irr::core::recti* clip = nullptr) {
-	font->drawustring(text, shadowposition, shadowcolor, hcenter, vcenter, clip);
-	font->drawustring(text, mainposition, color, hcenter, vcenter, clip);
-}
-//We don't want multiple function signatures per argument combination
-template<typename T, typename... Args>
-ForceInline void DrawShadowText(irr::gui::CGUITTFont* font, const T& text, const irr::core::recti& shadowposition, const irr::core::recti& padding, Args&&... args) {
-	const irr::core::recti position(shadowposition.UpperLeftCorner.X + padding.UpperLeftCorner.X, shadowposition.UpperLeftCorner.Y + padding.UpperLeftCorner.Y,
-									shadowposition.LowerRightCorner.X + padding.LowerRightCorner.X, shadowposition.LowerRightCorner.Y + padding.LowerRightCorner.Y);
-	DrawShadowTextPos(font, text, shadowposition, position, std::forward<Args>(args)...);
 }
 void Game::DrawMisc() {
 	const float twoPI = 2.0f * irr::core::PI;
@@ -471,7 +546,6 @@ void Game::DrawMisc() {
 		mat[1] = _sin;
 		mat[4] = -_sin;
 	};
-	const int three_columns = dInfo.HasFieldFlag(DUEL_3_COLUMNS_FIELD);
 	irr::core::matrix4 im, ic, it;
 	act_rot += (1.2f / 1000.0f) * delta_time;
 	if(act_rot >= twoPI) {
@@ -486,13 +560,13 @@ void Game::DrawMisc() {
 	driver->setMaterial(matManager.mTexture);
 
 	auto drawact = [this, &im](const Materials::QuadVertex vertex, float zval) {
-		im.setTranslation(irr::core::vector3df((vertex[0].Pos.X + vertex[1].Pos.X) / 2,
-			(vertex[0].Pos.Y + vertex[2].Pos.Y) / 2, zval));
+		im.setTranslation(irr::core::vector3df((vertex[0].Pos.X + vertex[3].Pos.X) / 2,
+			(vertex[0].Pos.Y + vertex[3].Pos.Y) / 2, zval));
 		driver->setTransform(irr::video::ETS_WORLD, im);
 		driver->drawVertexPrimitiveList(matManager.vActivate, 4, matManager.iRectangle, 2);
 	};
 
-	for(int p = 0; p < 2; p++) {
+	for(int p = 0; p < Sides(); p++) {
 		if(ClientField::IsTeamPlay()) {
 			// One pile per team is drawn; it glows if any teammate's pile has something to use
 			const auto board = ClientField::BoardDuelist(p);
@@ -520,8 +594,8 @@ void Game::DrawMisc() {
 	}
 
 	if(dField.conti_act) {
-		im.setTranslation(irr::core::vector3df((matManager.vFieldContiAct[three_columns][0].X + matManager.vFieldContiAct[three_columns][1].X) / 2,
-			(matManager.vFieldContiAct[three_columns][0].Y + matManager.vFieldContiAct[three_columns][2].Y) / 2, 0.03f));
+		im.setTranslation(irr::core::vector3df((matManager.getContiAct()[0].X + matManager.getContiAct()[1].X) / 2,
+			(matManager.getContiAct()[0].Y + matManager.getContiAct()[2].Y) / 2, 0.03f));
 		driver->setTransform(irr::video::ETS_WORLD, im);
 		driver->drawVertexPrimitiveList(matManager.vActivate, 4, matManager.iRectangle, 2);
 	}
@@ -553,7 +627,16 @@ void Game::DrawMisc() {
 		driver->setTransform(irr::video::ETS_WORLD, it);
 		driver->drawVertexPrimitiveList(matManager.vChainNum, 4, matManager.iRectangle, 2);
 	}
+	if(lpframe > 0 && delta_frames) {
+		dInfo.lp[lpplayer] -= lpd * delta_frames;
+		dInfo.strLP[lpplayer] = epro::to_wstring(std::max(0, dInfo.lp[lpplayer]));
+		lpcalpha -= 0x19 * delta_frames;
+		lpframe -= delta_frames;
+	}
 	//lp bar
+	if(dInfo.IsMulti())
+		DrawTeamPanels();
+	else {
 	const auto& self = dInfo.isTeam1 ? dInfo.selfnames : dInfo.opponames;
 	const auto& oppo = dInfo.isTeam1 ? dInfo.opponames : dInfo.selfnames;
 	const auto lpframe_pos = ((dInfo.turn % 2 && dInfo.isFirst) || (!(dInfo.turn % 2) && !dInfo.isFirst)) ?
@@ -586,12 +669,6 @@ void Game::DrawMisc() {
 		}
 	}
 
-	if(lpframe > 0 && delta_frames) {
-		dInfo.lp[lpplayer] -= lpd * delta_frames;
-		dInfo.strLP[lpplayer] = epro::to_wstring(std::max(0, dInfo.lp[lpplayer]));
-		lpcalpha -= 0x19 * delta_frames;
-		lpframe -= delta_frames;
-	}
 	if(lpcstring.size()) {
 		if(lpplayer == 0)
 			DrawShadowText(lpcFont, lpcstring, Resize(400, 470, 920, 520), Resize(0, 2, 2, 0), (lpcalpha << 24) | lpccolor, (lpcalpha << 24) | 0x00ffffff, true);
@@ -602,7 +679,7 @@ void Game::DrawMisc() {
 #undef SKCOLOR
 #define SKCOLOR(what) skin::TIMEBAR_##what##_VAL
 
-	if(!dInfo.isReplay && !dInfo.isSingleMode && dInfo.player_type < 7 && dInfo.time_limit) {
+	if(!dInfo.isReplay && !dInfo.isSingleMode && !dInfo.IsObserver() && dInfo.time_limit) {
 		auto rectpos = Resize(525, 34, 625, 44);
 		auto cliprect = Resize(525, 34, 525 + dInfo.time_left[0] * 100 / dInfo.time_limit, 44);
 		DRAWRECT(rectpos, 1, &cliprect);
@@ -640,6 +717,7 @@ void Game::DrawMisc() {
 			p2size += irr::core::vector2di{ 0, p2size.getHeight() + ResizeY(4) };
 		}
 	}
+	}
 	/*driver->draw2DRectangle(Resize(632, 10, 688, 30), 0x00000000, 0x00000000, 0xffffffff, 0xffffffff);
 	driver->draw2DRectangle(Resize(632, 30, 688, 50), 0xffffffff, 0xffffffff, 0x00000000, 0x00000000);*/
 	DrawShadowText(lpcFont, gDataManager->GetNumString(dInfo.turn), Resize(635, 5, 685, 40), Resize(0, 0, 2, 0), skin::DUELFIELD_TURN_COUNT_VAL, 0x80000000, true);
@@ -649,7 +727,7 @@ void Game::DrawMisc() {
 
 	ClientCard* pcard;
 	const size_t pzones[]{ dInfo.GetPzoneIndex(0), dInfo.GetPzoneIndex(1) };
-	for (size_t p = 0; p < 2; ++p) {
+	for (int p = 0; p < Sides(); ++p) {
 		for (size_t i = 0; i < 7; ++i) {
 			pcard = dField.mzone[p][i];
 			if (pcard && pcard->code != 0 && (p == 0 || (pcard->position & POS_FACEUP)))
@@ -664,21 +742,21 @@ void Game::DrawMisc() {
 		if(ClientField::IsTeamPlay()) {
 			// Every duelist's count on the team's one pile
 			if(dField.extra[p].size())
-				DrawStackIndicator(ClientField::TeamPileLabel(dField.extra[p]), matManager.getExtra()[p], (p == 1));
+				DrawStackIndicator(ClientField::TeamPileLabel(dField.extra[p]), matManager.getExtra()[p], (p != 0));
 			if(dField.deck[p].size())
-				DrawStackIndicator(ClientField::TeamPileLabel(dField.deck[p]), matManager.getDeck()[p], (p == 1));
+				DrawStackIndicator(ClientField::TeamPileLabel(dField.deck[p]), matManager.getDeck()[p], (p != 0));
 		} else {
 		if (dField.extra[p].size()) {
 			const auto str = (dField.extra_p_count[p]) ? epro::format(L"{}({})", dField.extra[p].size(), dField.extra_p_count[p]) : epro::format(L"{}", dField.extra[p].size());
-			DrawStackIndicator(str, matManager.getExtra()[p], (p == 1));
+			DrawStackIndicator(str, matManager.getExtra()[p], (p != 0));
 		}
 		if (dField.deck[p].size())
-			DrawStackIndicator(gDataManager->GetNumString(dField.deck[p].size()), matManager.getDeck()[p], (p == 1));
+			DrawStackIndicator(gDataManager->GetNumString(dField.deck[p].size()), matManager.getDeck()[p], (p != 0));
 		}
 		if (dField.grave[p].size())
-			DrawStackIndicator(gDataManager->GetNumString(dField.grave[p].size()), matManager.getGrave()[p], (p == 1));
+			DrawStackIndicator(gDataManager->GetNumString(dField.grave[p].size()), matManager.getGrave()[p], (p != 0));
 		if (dField.remove[p].size())
-			DrawStackIndicator(gDataManager->GetNumString(dField.remove[p].size()), matManager.getRemove()[p], (p == 1));
+			DrawStackIndicator(gDataManager->GetNumString(dField.remove[p].size()), matManager.getRemove()[p], (p != 0));
 	}
 }
 /*
@@ -689,7 +767,7 @@ void Game::DrawStatus(ClientCard* pcard) {
 		return collisionmanager->getScreenCoordinatesFrom3DPosition(pos3d);
 	};
 	int x1, y1, x2, y2;
-	if (pcard->controler == 0) {
+	if (pcard->controler == 0 || dInfo.IsMulti()) {
 		auto coords = getcoords({ pcard->curPos.X, (0.39f + pcard->curPos.Y), pcard->curPos.Z });
 		x1 = coords.X;
 		y1 = coords.Y;
@@ -767,6 +845,13 @@ void Game::DrawPendScale(ClientCard* pcard) {
 	int swap = (pcard->sequence > 1 && pcard->sequence != 6) ? 1 : 0;
 	float x0, y0, reverse = (pcard->controler == 0) ? 1.0f : -1.0f;
 	std::wstring scale;
+	if(dInfo.IsMulti()) {
+		const auto center = device->getSceneManager()->getSceneCollisionManager()->getScreenCoordinatesFrom3DPosition(
+			pcard->curPos + SideOffset(pcard->controler, swap ? -0.35f : 0.35f, -0.5f));
+		DrawShadowText(adFont, swap ? pcard->rscstring : pcard->lscstring, irr::core::recti(center.X - 12, center.Y - 8, center.X + 12, center.Y + 8),
+					   Resize(1, 1, 1, 1), skin::DUELFIELD_CARD_PSCALE_VAL, 0xff000000, true, true);
+		return;
+	}
 	if (swap) {
 		x0 = pcard->curPos.X - 0.35f * reverse;
 		scale = pcard->rscstring;
@@ -792,6 +877,10 @@ void Game::DrawStackIndicator(epro::wstringview text, const Materials::QuadVerte
 	//int width = dim.Width / 2, height = dim.Height / 2;
 	float x0 = (v[0].Pos.X + v[1].Pos.X) / 2.0f;
 	float y0 = (opponent) ? v[0].Pos.Y : v[2].Pos.Y;
+	if(dInfo.IsMulti()) { // on the edge nearest to the pile's team
+		x0 = (v[2].Pos.X + v[3].Pos.X) / 2.0f;
+		y0 = (v[2].Pos.Y + v[3].Pos.Y) / 2.0f;
+	}
 	auto coords = device->getSceneManager()->getSceneCollisionManager()->getScreenCoordinatesFrom3DPosition({ x0, y0, 0 });
 	DrawShadowText(numFont, utext, irr::core::recti(coords.X - dim.Width, coords.Y - dim.Height, coords.X + dim.Width, coords.Y + dim.Height),
 				   Resize(0, 1, 0, 1), skin::DUELFIELD_STACK_VAL, 0xff000000);
@@ -1160,6 +1249,8 @@ void Game::ShowElement(irr::gui::IGUIElement * win, int autoframe) {
 			btnCardDisplay[i]->setDrawImage(false);
 	}
 	win->setRelativePosition(Scale(center.X, center.Y, 0, 0));
+	// Visible from now on, not from the next frame: whoever hides the open windows until then must find it
+	win->setVisible(true);
 	fadingList.push_back(fu);
 }
 void Game::HideElement(irr::gui::IGUIElement * win, bool set_action) {

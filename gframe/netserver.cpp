@@ -382,7 +382,12 @@ void NetServer::HandleCTOSPacket(DuelPlayer* dp, uint8_t* data, uint32_t len) {
 		const bool teamplay_room = (pkt.info.duel_flag_high & (DUEL_TEAM_PLAY >> 32)) && !(pkt.info.duel_flag_low & DUEL_RELAY);
 		pkt.info.team1 = std::max(1, std::min(pkt.info.team1, 3));
 		pkt.info.team2 = std::max(teamplay_room ? 0 : 1, std::min(pkt.info.team2, 3));
-		duel_mode = new GenericDuel(pkt.info.team1, pkt.info.team2, !!(pkt.info.duel_flag_low & DUEL_RELAY), pkt.info.best_of);
+		// Three or four teams, all of the same size
+		if(!teamplay_room || pkt.info.team_count < 3 || pkt.info.team_count > 4)
+			pkt.info.team_count = 0;
+		else
+			pkt.info.team2 = pkt.info.team1;
+		duel_mode = new GenericDuel(pkt.info.team1, pkt.info.team2, !!(pkt.info.duel_flag_low & DUEL_RELAY), pkt.info.best_of, pkt.info.team_count);
 		duel_mode->etimer = event_new(net_evbase, 0, EV_TIMEOUT | EV_PERSIST, GenericDuel::GenericTimer, duel_mode);
 		timeval timeout = { 1, 0 };
 		event_add(duel_mode->etimer, &timeout);

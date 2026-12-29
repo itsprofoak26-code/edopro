@@ -34,15 +34,15 @@ ClientField::ClientField() {
 	hovered_sequence = 0;
 	selectable_field = 0;
 	selected_field = 0;
-	deck_act[0] = deck_act[1] = false;
-	grave_act[0] = grave_act[1] = false;
-	remove_act[0] = remove_act[1] = false;
-	extra_act[0] = extra_act[1] = false;
-	pzone_act[0] = pzone_act[1] = false;
+	for(auto& act : deck_act) act = false;
+	for(auto& act : grave_act) act = false;
+	for(auto& act : remove_act) act = false;
+	for(auto& act : extra_act) act = false;
+	for(auto& act : pzone_act) act = false;
 	conti_act = false;
 	deck_reversed = false;
 	conti_selecting = false;
-	for(int p = 0; p < 2; ++p) {
+	for(int p = 0; p < MAX_SIDES; ++p) {
 		skills[p] = nullptr;
 		mzone[p].resize(7, nullptr);
 		szone[p].resize(8, nullptr);
@@ -55,7 +55,7 @@ void ClientField::Clear() {
 			delete pcard;
 		vec = {};
 	};
-	for(int i = 0; i < 2; ++i) {
+	for(int i = 0; i < MAX_SIDES; ++i) {
 		ClearVector(mzone[i]);
 		ClearVector(szone[i]);
 		mzone[i].resize(7, nullptr);
@@ -68,19 +68,13 @@ void ClientField::Clear() {
 	}
 	ClearVector(limbo_temp);
 	ClearVector(overlay_cards);
-	if(skills[0]) {
-		delete skills[0];
-		skills[0] = nullptr;
-	}
-	if(skills[1]) {
-		delete skills[1];
-		skills[1] = nullptr;
-	}
 	overlay_cards.clear();
-	extra_p_count[0] = 0;
-	extra_p_count[1] = 0;
-	player_desc_hints[0].clear();
-	player_desc_hints[1].clear();
+	for(int i = 0; i < MAX_SIDES; ++i) {
+		delete skills[i];
+		skills[i] = nullptr;
+		extra_p_count[i] = 0;
+		player_desc_hints[i].clear();
+	}
 	for(auto& team : team_locks)
 		for(auto& locks : team)
 			locks.clear();
@@ -104,11 +98,11 @@ void ClientField::Clear() {
 	hovered_sequence = 0;
 	selectable_field = 0;
 	selected_field = 0;
-	deck_act[0] = deck_act[1] = false;
-	grave_act[0] = grave_act[1] = false;
-	remove_act[0] = remove_act[1] = false;
-	extra_act[0] = extra_act[1] = false;
-	pzone_act[0] = pzone_act[1] = false;
+	for(auto& act : deck_act) act = false;
+	for(auto& act : grave_act) act = false;
+	for(auto& act : remove_act) act = false;
+	for(auto& act : extra_act) act = false;
+	for(auto& act : pzone_act) act = false;
 	conti_act = false;
 	conti_selecting = false;
 	deck_reversed = false;
@@ -136,7 +130,66 @@ void ClientField::Initial(uint8_t player, uint32_t deckc, uint32_t extrac) {
 		pcard->UpdateDrawCoordinates(true);
 	}
 }
+uint64_t ClientField::ZoneFlag(uint8_t side, uint8_t location, uint32_t sequence) {
+	return uint64_t{ 1 } << (sequence + 16 * side + (location == LOCATION_MZONE ? 0 : 8));
+}
+uint64_t ClientField::SharedZoneFlag(uint8_t side, uint32_t sequence) {
+	const int sides = mainGame->Sides();
+	return ZoneFlag(static_cast<uint8_t>((side + (sequence == 5 ? 1 : sides - 1)) % sides), LOCATION_MZONE, 11 - sequence);
+}
+std::vector<uint8_t> ClientField::ZoneAnswer(uint64_t zones) {
+	std::vector<uint8_t> answer;
+	for(uint32_t bit = 0; bit < 64; ++bit) {
+		if(!(zones & (uint64_t{ 1 } << bit)))
+			continue;
+		const bool monster = bit % 16 < 8;
+		answer.push_back(mainGame->WireTeam(static_cast<uint8_t>(bit / 16)));
+		answer.push_back(monster ? LOCATION_MZONE : LOCATION_SZONE);
+		answer.push_back(static_cast<uint8_t>(monster ? bit % 16 : bit % 16 - 8));
+	}
+	return answer;
+}
+void ClientField::ForgetCard(ClientCard* pcard) {
+	for(auto* pointer : { &hovered_card, &clicked_card, &command_card, &highlighting_card, &attacker, &attack_target }) {
+		if(*pointer == pcard)
+			*pointer = nullptr;
+	}
+	pcard->ClearTarget();
+	if(pcard->equipTarget)
+		pcard->equipTarget->equipped.erase(pcard);
+	for(auto* equip : pcard->equipped)
+		equip->equipTarget = nullptr;
+	for(auto* chain : { &current_chain }) {
+		chain->target.erase(pcard);
+		if(chain->chain_card == pcard)
+			chain->chain_card = nullptr;
+	}
+	for(auto& chain : chains) {
+		chain.target.erase(pcard);
+		if(chain.chain_card == pcard)
+			chain.chain_card = nullptr;
+	}
+}
+void ClientField::RemoveTeam(uint8_t side) {
+	auto forget = [this](ClientCard* pcard) {
+		ForgetCard(pcard);
+		delete pcard;
+	};
+	for(auto* pile : { &deck[side], &hand[side], &grave[side], &remove[side], &extra[side] }) {
+		for(auto* pcard : *pile)
+			forget(pcard);
+		pile->clear();
+	}
+	if(skills[side])
+		forget(std::exchange(skills[side], nullptr));
+	extra_p_count[side] = 0;
+	player_desc_hints[side].clear();
+	for(auto& locks : team_locks[side])
+		locks.clear();
+}
 std::vector<ClientCard*>* ClientField::GetList(uint8_t location, uint8_t controler) {
+	if(controler >= MAX_SIDES)
+		return nullptr;
 	switch(location) {
 	case LOCATION_DECK:
 		return &deck[controler];
@@ -185,7 +238,7 @@ void ClientField::AddCard(ClientCard* pcard, uint8_t controler, uint8_t location
 	pcard->controler = controler;
 	pcard->location = location;
 	pcard->sequence = sequence;
-	float z_increase = gGameConfig->topdown_view ? 0.0f : 0.01f;
+	float z_increase = mainGame->IsTopdown() ? 0.0f : 0.01f;
 	switch(location) {
 	case LOCATION_DECK: {
 		if (sequence != 0 || deck[controler].empty()) {
@@ -252,7 +305,7 @@ void ClientField::AddCard(ClientCard* pcard, uint8_t controler, uint8_t location
 }
 ClientCard* ClientField::RemoveCard(uint8_t controler, uint8_t location, uint32_t sequence) {
 	auto RemoveFromPile = [&](auto& pile) {
-		float z_decrease = gGameConfig->topdown_view ? 0.0f : 0.01f;
+		float z_decrease = mainGame->IsTopdown() ? 0.0f : 0.01f;
 		auto pcard = pile[controler][sequence];
 		for(size_t i = sequence; i < pile[controler].size() - 1; ++i) {
 			pile[controler][i] = pile[controler][i + 1];
@@ -344,11 +397,11 @@ void ClientField::ClearCommandFlag() {
 	ClearFlag(reposable_cards);
 	ClearFlag(attackable_cards);
 	conti_cards.clear();
-	deck_act[0] = deck_act[1] = false;
-	grave_act[0] = grave_act[1] = false;
-	remove_act[0] = remove_act[1] = false;
-	extra_act[0] = extra_act[1] = false;
-	pzone_act[0] = pzone_act[1] = false;
+	for(auto& act : deck_act) act = false;
+	for(auto& act : grave_act) act = false;
+	for(auto& act : remove_act) act = false;
+	for(auto& act : extra_act) act = false;
+	for(auto& act : pzone_act) act = false;
 	conti_act = false;
 }
 void ClientField::ClearPromptMarks() {
@@ -362,7 +415,7 @@ void ClientField::ClearPromptMarks() {
 			pcard->is_selected = false;
 		}
 	};
-	for(int p = 0; p < 2; ++p) {
+	for(int p = 0; p < MAX_SIDES; ++p) {
 		for(const auto* zone : { &deck[p], &hand[p], &mzone[p], &szone[p], &grave[p], &remove[p], &extra[p] })
 			clear(*zone);
 		if(skills[p])
@@ -388,11 +441,11 @@ void ClientField::ClearChainSelect() {
 		pcard->is_selected = false;
 	}
 	conti_cards.clear();
-	deck_act[0] = deck_act[1] = false;
-	grave_act[0] = grave_act[1] = false;
-	remove_act[0] = remove_act[1] = false;
-	extra_act[0] = extra_act[1] = false;
-	pzone_act[0] = pzone_act[1] = false;
+	for(auto& act : deck_act) act = false;
+	for(auto& act : grave_act) act = false;
+	for(auto& act : remove_act) act = false;
+	for(auto& act : extra_act) act = false;
+	for(auto& act : pzone_act) act = false;
 	conti_act = false;
 }
 // needs to be synchronized with EGET_SCROLL_BAR_CHANGED
@@ -416,7 +469,7 @@ void ClientField::ShowSelectCard(bool buttonok, bool chain) {
 		else if(conti_selecting)
 			mainGame->imageLoading[mainGame->btnCardSelect[i]] = curcard->chain_code;
 		else
-			mainGame->btnCardSelect[i]->setImage(mainGame->imageManager.tCover[curcard->controler]);
+			mainGame->btnCardSelect[i]->setImage(mainGame->imageManager.tCover[curcard->controler ? 1 : 0]);
 		mainGame->btnCardSelect[i]->setRelativePosition(mainGame->Scale<irr::s32>(static_cast<irr::s32>(startpos + i * 125), 55, static_cast<irr::s32>(startpos + 120 + i * 125), 225));
 		mainGame->btnCardSelect[i]->setPressed(false);
 		mainGame->btnCardSelect[i]->setVisible(true);
@@ -504,7 +557,7 @@ void ClientField::ShowChainCard() {
 		if(curcard->code)
 			mainGame->imageLoading[mainGame->btnCardSelect[i]] = curcard->code;
 		else
-			mainGame->btnCardSelect[i]->setImage(mainGame->imageManager.tCover[curcard->controler]);
+			mainGame->btnCardSelect[i]->setImage(mainGame->imageManager.tCover[curcard->controler ? 1 : 0]);
 		mainGame->btnCardSelect[i]->setRelativePosition(mainGame->Scale<irr::s32>(static_cast<irr::s32>(startpos + i * 125), 55, static_cast<irr::s32>(startpos + 120 + i * 125), 225));
 		mainGame->btnCardSelect[i]->setPressed(false);
 		mainGame->btnCardSelect[i]->setVisible(true);
@@ -561,7 +614,7 @@ void ClientField::ShowLocationCard() {
 		if(curcard->code)
 			mainGame->imageLoading[mainGame->btnCardDisplay[i]] = curcard->code;
 		else
-			mainGame->btnCardDisplay[i]->setImage(mainGame->imageManager.tCover[curcard->controler]);
+			mainGame->btnCardDisplay[i]->setImage(mainGame->imageManager.tCover[curcard->controler ? 1 : 0]);
 		mainGame->btnCardDisplay[i]->setRelativePosition(mainGame->Scale<irr::s32>(static_cast<irr::s32>(startpos + i * 125), 55, static_cast<irr::s32>(startpos + 120 + i * 125), 225));
 		mainGame->btnCardDisplay[i]->setPressed(false);
 		mainGame->btnCardDisplay[i]->setVisible(true);
@@ -662,9 +715,14 @@ void ClientField::ShowSelectOption(uint64_t select_hint, bool should_lock) {
 	mainGame->PopupElement(mainGame->wOptions);
 }
 void ClientField::ReplaySwap() {
-	auto reset = [](ClientCard* const& pcard)->void {
+	// Two teams change places; three or four move round by one, so the next team is at the bottom
+	auto& info = mainGame->dInfo;
+	const int sides = mainGame->Sides();
+	auto turned = [sides](int side) { return (side + sides - 1) % sides; };
+	auto turn = [sides](auto& per_side) { std::rotate(std::begin(per_side), std::begin(per_side) + 1, std::begin(per_side) + sides); };
+	auto reset = [&turned](ClientCard* const& pcard)->void {
 		if(pcard) {
-			pcard->controler = 1 - pcard->controler;
+			pcard->controler = turned(pcard->controler);
 			pcard->UpdateDrawCoordinates(true);
 			pcard->is_moving = false;
 		}
@@ -673,16 +731,16 @@ void ClientField::ReplaySwap() {
 		for(const auto& pcard : zone)
 			reset(pcard);
 	};
-	std::swap(deck[0], deck[1]);
-	std::swap(hand[0], hand[1]);
-	std::swap(mzone[0], mzone[1]);
-	std::swap(szone[0], szone[1]);
-	std::swap(grave[0], grave[1]);
-	std::swap(remove[0], remove[1]);
-	std::swap(extra[0], extra[1]);
-	std::swap(extra_p_count[0], extra_p_count[1]);
-	std::swap(skills[0], skills[1]);
-	for(int p = 0; p < 2; ++p) {
+	turn(deck);
+	turn(hand);
+	turn(mzone);
+	turn(szone);
+	turn(grave);
+	turn(remove);
+	turn(extra);
+	turn(extra_p_count);
+	turn(skills);
+	for(int p = 0; p < MAX_SIDES; ++p) {
 		resetloc(deck[p]);
 		resetloc(hand[p]);
 		resetloc(mzone[p]);
@@ -692,20 +750,27 @@ void ClientField::ReplaySwap() {
 		resetloc(extra[p]);
 		reset(skills[p]);
 	}
+	if(info.IsMulti())
+		info.my_team = (info.my_team + 1) % sides; // before anything is laid out again
 	resetloc(overlay_cards);
 	mainGame->dInfo.isFirst = !mainGame->dInfo.isFirst;
 	mainGame->dInfo.isTeam1 = !mainGame->dInfo.isTeam1;
 	mainGame->dInfo.isReplaySwapped = !mainGame->dInfo.isReplaySwapped;
-	std::swap(mainGame->dInfo.lp[0], mainGame->dInfo.lp[1]);
-	std::swap(mainGame->dInfo.strLP[0], mainGame->dInfo.strLP[1]);
-	std::swap(mainGame->dInfo.current_player[0], mainGame->dInfo.current_player[1]);
-	std::swap(player_desc_hints[0], player_desc_hints[1]);
-	std::swap(team_locks[0], team_locks[1]);
+	turn(info.lp);
+	turn(info.strLP);
+	turn(info.current_player);
+	turn(info.battle_token);
+	turn(info.team_out);
+	turn(info.time_left);
+	if(info.time_player < sides)
+		info.time_player = static_cast<uint8_t>(turned(info.time_player));
+	turn(player_desc_hints);
+	turn(team_locks);
 	for(auto& chit : chains) {
-		chit.controler = 1 - chit.controler;
+		chit.controler = static_cast<uint8_t>(turned(chit.controler));
 		chit.UpdateDrawCoordinates();
 	}
-	disabled_field = (disabled_field >> 16) | (disabled_field << 16);
+	disabled_field = (disabled_field >> 16) | ((disabled_field & 0xffff) << (16 * (sides - 1)));
 }
 bool ClientField::InPile(const ClientCard* pcard, uint8_t pile) {
 	return pile > 2 || pcard->duelist == pile;
@@ -722,20 +787,20 @@ bool ClientField::IsPileCardShown(const ClientCard* pcard) {
 		return true;
 	// Someone else's card, held beside the pile while it is revealed
 	const auto& zone = pcard->location == LOCATION_DECK ? matManager.getDeck()[pcard->controler] : matManager.getExtra()[pcard->controler];
-	return std::abs(pcard->curPos.X - (zone[0].Pos.X + zone[1].Pos.X) / 2) > 0.3f
-		|| std::abs(pcard->curPos.Y - (zone[0].Pos.Y + zone[2].Pos.Y) / 2) > 0.3f;
+	return std::abs(pcard->curPos.X - (zone[0].Pos.X + zone[3].Pos.X) / 2) > 0.3f
+		|| std::abs(pcard->curPos.Y - (zone[0].Pos.Y + zone[3].Pos.Y) / 2) > 0.3f;
 }
 std::wstring ClientField::TeamPlayerName(uint8_t controler, uint8_t duelist) {
 	const auto& info = mainGame->dInfo;
 	std::wstring name;
-	if(info.isReplay) {
+	if(info.isReplay && !info.IsMulti()) {
 		const auto& names = ((controler == 0) == info.isTeam1) ? info.selfnames : info.opponames;
 		if(duelist < names.size())
 			name = names[duelist];
-	} else if(controler == 0 && duelist == info.team_duelist)
+	} else if(controler == 0 && duelist == info.team_duelist && !info.isReplay)
 		return L"You";
 	else if(duelist < 3)
-		name = info.team_names[mainGame->LocalPlayer(controler) & 1][duelist];
+		name = info.team_names[mainGame->CoreTeam(controler)][duelist];
 	return name.empty() ? epro::format(L"Player {}", duelist + 1) : name;
 }
 std::wstring ClientField::TeamPileLabel(const std::vector<ClientCard*>& pile) {
@@ -744,8 +809,8 @@ std::wstring ClientField::TeamPileLabel(const std::vector<ClientCard*>& pile) {
 		if(pcard && pcard->duelist < 3)
 			last = std::max(last, pcard->duelist);
 	// Keep a player's place when their pile runs out
-	if(!pile.empty() && !mainGame->dInfo.isReplay) {
-		const auto size = mainGame->dInfo.team_sizes[mainGame->LocalPlayer(pile.front()->controler) & 1];
+	if(!pile.empty() && (!mainGame->dInfo.isReplay || mainGame->dInfo.IsMulti())) {
+		const auto size = mainGame->dInfo.team_sizes[mainGame->CoreTeam(static_cast<uint8_t>(pile.front()->controler))];
 		if(size > 0 && size <= 3)
 			last = std::max<uint8_t>(last, size - 1);
 	}
@@ -775,7 +840,7 @@ bool ClientField::IsHandCardShown(const ClientCard* pcard) const {
 		return true;
 	if(pcard->location != LOCATION_HAND || pcard->controler != 0)
 		return true;
-	const uint8_t size = info.team_sizes[mainGame->LocalPlayer(0) & 1];
+	const uint8_t size = info.team_sizes[mainGame->CoreTeam(0)];
 	if(info.team_hand_view == 0)
 		return pcard->duelist == info.team_duelist;           // my hand
 	if(info.team_hand_view >= size)
@@ -795,7 +860,7 @@ void ClientField::RefreshAllCards() {
 		for(const auto& pcard : zone)
 			refresh(pcard);
 	};
-	for(int p = 0; p < 2; ++p) {
+	for(int p = 0; p < MAX_SIDES; ++p) {
 		refreshloc(deck[p]);
 		refreshloc(hand[p]);
 		refreshloc(mzone[p]);
@@ -812,13 +877,17 @@ void ClientField::RefreshAllCards() {
 }
 void ClientField::GetChainDrawCoordinates(uint8_t controler, uint8_t location, uint32_t sequence, irr::core::vector3df* t) {
 	if ((location & (~LOCATION_OVERLAY)) == LOCATION_HAND) {
+		if(mainGame->dInfo.IsMulti()) {
+			*t = mainGame->SidePoint(controler, 0.0f, mainGame->Sides() == 3 ? 4.2f : 5.4f, 0.15f);
+			return;
+		}
 		t->X = 2.95f;
 		t->Y = (controler == 0) ? 3.15f : (-3.15f);
 		t->Z = 0.03f;
 		return;
 	}
 	auto PileZ = [&](auto& pile) {
-		auto multiplier = gGameConfig->topdown_view ? 1 : pile.size();
+		auto multiplier = mainGame->IsTopdown() ? 1 : pile.size();
 		t->Z = multiplier * 0.01f + 0.03f;
 	};
 	const irr::video::S3DVertex* loc = nullptr;
@@ -859,8 +928,8 @@ void ClientField::GetChainDrawCoordinates(uint8_t controler, uint8_t location, u
 		t->Z = 0;
 		return;
 	}
-	t->X = (loc[0].Pos.X + loc[1].Pos.X) / 2;
-	t->Y = (loc[0].Pos.Y + loc[2].Pos.Y) / 2;
+	t->X = (loc[0].Pos.X + loc[3].Pos.X) / 2;
+	t->Y = (loc[0].Pos.Y + loc[3].Pos.Y) / 2;
 }
 static void getCardScreenCoordinates(ClientCard* pcard) {
 	irr::core::matrix4 trans = mainGame->camera->getProjectionMatrix();
@@ -889,6 +958,10 @@ static void getCardScreenCoordinates(ClientCard* pcard) {
 	collision = { upperleft, lowerright };
 	if(!collision.isValid())
 		collision.repair();
+	if(mainGame->dInfo.IsMulti()) {
+		collision.addInternalPoint(transform(frontmat[1].Pos));
+		collision.addInternalPoint(transform(frontmat[2].Pos));
+	}
 }
 void ClientField::RefreshHandHitboxes() {
 	for(const auto& _hand : hand)
@@ -897,21 +970,22 @@ void ClientField::RefreshHandHitboxes() {
 }
 void ClientField::GetCardDrawCoordinates(ClientCard* pcard, irr::core::vector3df* t, irr::core::vector3df* r, bool setTrans) {
 	const int three_columns = mainGame->dInfo.HasFieldFlag(DUEL_3_COLUMNS_FIELD);
-	static const irr::core::vector3df selfATK{ 0.0f, 0.0f, 0.0f };
-	static const irr::core::vector3df selfDEF{ 0.0f, 0.0f, -irr::core::HALF_PI };
-	static const irr::core::vector3df oppoATK{ 0.0f, 0.0f, irr::core::PI };
-	static const irr::core::vector3df oppoDEF{ 0.0f, 0.0f, irr::core::HALF_PI };
 	static const irr::core::vector3df facedown{ 0.0f, irr::core::PI, 0.0f };
 	static const irr::core::vector3df handfaceup{ -FIELD_ANGLE, 0.0f, 0.0f };
 	static const irr::core::vector3df handfacedown{ FIELD_ANGLE, irr::core::PI, 0.0f };
 	auto GetMiddleX = [](const Materials::QuadVertex pos)->float {
-		return (pos[0].Pos.X + pos[1].Pos.X) / 2.0f;
+		return (pos[0].Pos.X + pos[3].Pos.X) / 2.0f;
 	};
 	auto GetMiddleY = [](const Materials::QuadVertex pos)->float {
-		return (pos[0].Pos.Y + pos[2].Pos.Y) / 2.0f;
+		return (pos[0].Pos.Y + pos[3].Pos.Y) / 2.0f;
 	};
 	if(!pcard->location) return;
 	const int& controler = pcard->overlayTarget ? pcard->overlayTarget->controler : pcard->controler;
+	const bool multi = mainGame->dInfo.IsMulti();
+	const bool topdown = mainGame->IsTopdown();
+	// Upright and sideways as the card's own team sees them
+	const irr::core::vector3df upright{ 0.0f, 0.0f, mainGame->SideAngle(controler) };
+	const irr::core::vector3df sideways{ 0.0f, 0.0f, mainGame->SideAngle(controler) - irr::core::HALF_PI };
 	const int& sequence = pcard->sequence;
 	const int& location = pcard->location;
 	auto GetPos = [&]()->const irr::video::S3DVertex* {
@@ -924,7 +998,7 @@ void ClientField::GetCardDrawCoordinates(ClientCard* pcard, irr::core::vector3df
 		case LOCATION_EXTRA:	return matManager.getExtra()[controler];
 		case LOCATION_SKILL:	return matManager.getSkill()[controler];
 		case LOCATION_OVERLAY:
-			if(!pcard->overlayTarget || controler > 1)
+			if(!pcard->overlayTarget || controler >= MAX_SIDES)
 				return nullptr;
 			if(pcard->overlayTarget->location == LOCATION_MZONE)
 				return matManager.vFieldMzone[controler][pcard->overlayTarget->sequence];
@@ -943,14 +1017,9 @@ void ClientField::GetCardDrawCoordinates(ClientCard* pcard, irr::core::vector3df
 		t->Y = GetMiddleY(pos);
 		t->Z = 0.01f;
 		if(location == LOCATION_MZONE) {
-			if(controler == 0)
-				*r = (pcard->position & POS_DEFENSE) ? selfDEF : selfATK;
-			else
-				*r = (pcard->position & POS_DEFENSE) ? oppoDEF : oppoATK;
-		} else if (location == LOCATION_OVERLAY)
-			*r = (pcard->overlayTarget->controler == 0) ? selfATK : oppoATK;
-		else
-			*r = (controler == 0) ? selfATK : oppoATK;
+			*r = (pcard->position & POS_DEFENSE) ? sideways : upright;
+		} else
+			*r = upright;
 		if(((location & (LOCATION_GRAVE | LOCATION_OVERLAY)) == 0) && ((location == LOCATION_DECK && deck_reversed == pcard->is_reversed) ||
 			(location != LOCATION_DECK && pcard->position & POS_FACEDOWN))) {
 			*r += facedown;
@@ -965,7 +1034,7 @@ void ClientField::GetCardDrawCoordinates(ClientCard* pcard, irr::core::vector3df
 			case LOCATION_REMOVED:
 			case LOCATION_EXTRA:
 			case LOCATION_SKILL: {
-				if(!gGameConfig->topdown_view) {
+				if(!topdown) {
 					size_t height = sequence;
 					if(team_pile) {
 						const auto& pile = location == LOCATION_DECK ? deck[controler] : extra[controler];
@@ -979,7 +1048,10 @@ void ClientField::GetCardDrawCoordinates(ClientCard* pcard, irr::core::vector3df
 				break;
 			}
 			case LOCATION_OVERLAY: {
-				if(controler == 0)
+				if(multi) {
+					*t += mainGame->SideOffset(controler, -0.12f + 0.06f * sequence, 0.06f);
+					t->Z = 0.005f + pcard->sequence * 0.0001f;
+				} else if(controler == 0)
 					*t = { t->X - 0.12f + 0.06f * sequence, t->Y + 0.06f, 0.005f + pcard->sequence * 0.0001f };
 				else
 					*t = { t->X + 0.12f - 0.06f * sequence, t->Y - 0.06f, 0.005f + pcard->sequence * 0.0001f };
@@ -1019,6 +1091,16 @@ void ClientField::GetCardDrawCoordinates(ClientCard* pcard, irr::core::vector3df
 			count = std::max<size_t>(shown, 1);
 			hand_slot = before;
 		}
+		if(multi) {
+			// Behind the Spell & Trap Zones, as wide as them at most
+			const float step = count > 1 ? std::min(0.8f, 4.8f / (count - 1)) : 0.0f;
+			const float x = step * (static_cast<float>(hand_slot) - (count - 1) / 2.0f);
+			const float y = (mainGame->Sides() == 3 ? 4.72f : 5.92f) - (pcard->is_hovered ? 0.2f : 0.0f);
+			*t = mainGame->SidePoint(controler, x, y, 0.1f + 0.001f * hand_slot);
+			*r = upright;
+			if(!ShouldCardShow())
+				*r += facedown;
+		} else {
 		const size_t max = (6 - gGameConfig->topdown_view - three_columns * 2);
 		const float xoff1 = (5.5f - 0.8f * count) / 2.0f + hand_slot * (gGameConfig->topdown_view ? 0.73f : 0.8f);
 		float val = three_columns ? 2.4f : 4.0f;
@@ -1066,9 +1148,9 @@ void ClientField::GetCardDrawCoordinates(ClientCard* pcard, irr::core::vector3df
 		SetHoverState();
 		if(gGameConfig->topdown_view) {
 			if(controler == 0)
-				*r = selfATK;
+				*r = upright;
 			else
-				*r = oppoATK;
+				*r = upright;
 		}
 		if(!ShouldCardShow()) {
 			if(gGameConfig->topdown_view)
@@ -1077,6 +1159,7 @@ void ClientField::GetCardDrawCoordinates(ClientCard* pcard, irr::core::vector3df
 				*r = handfacedown;
 		} else if(!gGameConfig->topdown_view)
 			*r = handfaceup;
+		}
 	}
 	if(setTrans) {
 		pcard->mTransform.setTranslation(*t);

@@ -137,6 +137,7 @@ restart:
 		hand_answers.resize(undo_target);
 	}
 	mainGame->dInfo.isSingleMode = true;
+	mainGame->SetMultiSides(2);
 	OCG_Player team = { duelOptions.startingLP, duelOptions.startingDrawCount, duelOptions.drawCountPerTurn };
 	bool hand_test = mainGame->dInfo.isHandTest = (duelOptions.scriptName == "hand-test-mode");
 	if(hand_test)

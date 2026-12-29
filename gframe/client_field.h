@@ -29,13 +29,15 @@ struct ChainInfo {
 
 class ClientField final : public irr::IEventReceiver {
 public:
-	std::vector<ClientCard*> deck[2];
-	std::vector<ClientCard*> hand[2];
-	std::vector<ClientCard*> mzone[2];
-	std::vector<ClientCard*> szone[2];
-	std::vector<ClientCard*> grave[2];
-	std::vector<ClientCard*> remove[2];
-	std::vector<ClientCard*> extra[2];
+	// Ours, then every other team in turn order (two unless three or four teams play)
+	static constexpr int MAX_SIDES = 4;
+	std::vector<ClientCard*> deck[MAX_SIDES];
+	std::vector<ClientCard*> hand[MAX_SIDES];
+	std::vector<ClientCard*> mzone[MAX_SIDES];
+	std::vector<ClientCard*> szone[MAX_SIDES];
+	std::vector<ClientCard*> grave[MAX_SIDES];
+	std::vector<ClientCard*> remove[MAX_SIDES];
+	std::vector<ClientCard*> extra[MAX_SIDES];
 	std::vector<ClientCard*> limbo_temp;
 	std::set<ClientCard*> overlay_cards;
 	std::vector<ClientCard*> summonable_cards;
@@ -46,18 +48,28 @@ public:
 	std::vector<ClientCard*> activatable_cards;
 	std::vector<ClientCard*> attackable_cards;
 	std::vector<ClientCard*> conti_cards;
-	ClientCard* skills[2];
+	ClientCard* skills[MAX_SIDES];
 	std::vector<std::pair<uint64_t, uint8_t>> activatable_descs;
 	std::vector<uint64_t> select_options;
 	std::vector<ChainInfo> chains;
-	int extra_p_count[2];
+	int extra_p_count[MAX_SIDES];
 
 	size_t selected_option;
 	ClientCard* attacker;
 	ClientCard* attack_target;
-	uint32_t disabled_field;
-	uint32_t selectable_field;
-	uint32_t selected_field;
+	// 16 bits per side: Monster Zones 0-6, Spell & Trap Zones 8-15
+	uint64_t disabled_field;
+	uint64_t selectable_field;
+	uint64_t selected_field;
+	static uint64_t ZoneFlag(uint8_t side, uint8_t location, uint32_t sequence);
+	// The same Extra Monster Zone as the team across numbers it
+	static uint64_t SharedZoneFlag(uint8_t side, uint32_t sequence);
+	// Three or four teams: a team is out, so everything it still had is gone
+	void RemoveTeam(uint8_t side);
+	// Drop every reference to a card that is about to be deleted
+	void ForgetCard(ClientCard* pcard);
+	// Answer to a zone prompt: { team, location, sequence } for every zone in the mask
+	static std::vector<uint8_t> ZoneAnswer(uint64_t zones);
 	uint32_t select_min;
 	uint32_t select_max;
 	uint32_t must_select_count;
@@ -77,17 +89,17 @@ public:
 	std::vector<uint64_t> declare_opcodes;
 	std::vector<ClientCard*> display_cards;
 	std::vector<int> sort_list;
-	std::map<uint64_t, int> player_desc_hints[2];
+	std::map<uint64_t, int> player_desc_hints[MAX_SIDES];
 	// Team play: restrictions binding one duelist ("you cannot Special Summon this turn..."), counted
 	// by [local team][duelist]: { is a restriction (else: only its text), card code, text }
-	std::map<std::tuple<bool, uint32_t, uint64_t>, int> team_locks[2][3];
+	std::map<std::tuple<bool, uint32_t, uint64_t>, int> team_locks[MAX_SIDES][3];
 	bool IsTeamLocked(const ClientCard* pcard) const;
 	std::wstring TeamLockText(const ClientCard* pcard) const;
-	bool grave_act[2];
-	bool remove_act[2];
-	bool deck_act[2];
-	bool extra_act[2];
-	bool pzone_act[2];
+	bool grave_act[MAX_SIDES];
+	bool remove_act[MAX_SIDES];
+	bool deck_act[MAX_SIDES];
+	bool extra_act[MAX_SIDES];
+	bool pzone_act[MAX_SIDES];
 	bool conti_act;
 	bool chain_forced;
 	ChainInfo current_chain;
@@ -174,6 +186,7 @@ public:
 	bool OnEvent(const irr::SEvent& event) override;
 	bool OnCommonEvent(const irr::SEvent& event, bool& stopPropagation);
 	void GetHoverField(const irr::core::vector2d<irr::s32>& mouse);
+	void GetMultiHoverField(const irr::core::vector2d<irr::s32>& mouse);
 	void ShowMenu(int flag, int x, int y);
 	void UpdateChainButtons(irr::gui::IGUIElement* caller = nullptr);
 	void ShowCancelOrFinishButton(int buttonOp);

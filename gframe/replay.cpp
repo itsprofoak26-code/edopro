@@ -200,9 +200,14 @@ bool Replay::ReadNextResponse(ReplayResponse* res) {
 	if(!can_read || !res)
 		return false;
 	res->team_actor = 0xff;
+	res->surrendered = 0;
 	res->length = Read<uint8_t>();
-	if(!res->length && can_read && (params.duel_flags & DUEL_TEAM_PLAY)) {
-		res->team_actor = Read<uint8_t>();
+	while(!res->length && can_read && (params.duel_flags & DUEL_TEAM_PLAY)) {
+		const auto actor = Read<uint8_t>();
+		if((actor & 0xf0) == 0xc0)
+			res->surrendered |= 1 << (actor & 3);
+		else
+			res->team_actor = actor;
 		res->length = Read<uint8_t>();
 	}
 	if(!res->length)
@@ -211,6 +216,7 @@ bool Replay::ReadNextResponse(ReplayResponse* res) {
 }
 void Replay::ParseNames() {
 	players.clear();
+	extra_team_count = extra_players_count = 0;
 	if(pheader.base.flag & REPLAY_SINGLE_MODE) {
 		wchar_t namebuf[20];
 		ReadName(namebuf);
@@ -236,6 +242,15 @@ void Replay::ParseNames() {
 	};
 	f(home_count);
 	f(opposing_count);
+	if(pheader.base.flag & REPLAY_MULTI_TEAM) {
+		const auto teams = std::min<uint32_t>(Read<uint32_t>(), 2);
+		for(uint32_t i = 0; i < teams && can_read; ++i) {
+			uint32_t count = 0;
+			f(count);
+			extra_players_count += count;
+		}
+		extra_team_count = teams;
+	}
 }
 void Replay::ParseParams() {
 	params = { 0 };
@@ -258,7 +273,7 @@ void Replay::ParseDecks() {
 	decks.clear();
 	if(pheader.base.id != REPLAY_YRP1 || (pheader.base.flag & REPLAY_SINGLE_MODE && !(pheader.base.flag & REPLAY_HAND_TEST)))
 		return;
-	for(uint32_t i = 0; i < home_count + opposing_count; ++i) {
+	for(uint32_t i = 0; i < home_count + opposing_count + extra_players_count; ++i) {
 		ReplayDeck tmp;
 		for(uint32_t j = 0, main = Read<uint32_t>(); j < main && can_read; ++j)
 			tmp.main_deck.push_back(Read<uint32_t>());
