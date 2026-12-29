@@ -1743,7 +1743,7 @@ void GenericDuel::GetResponse(DuelPlayer* dp, void* pdata, uint32_t len) {
 				continue;
 			// Only CTOS_TEAM_SYNC is accepted from them now, so a stale answer is dropped
 			teammate.player->state = CTOS_TEAM_SYNC;
-			awaiting_team_sync.insert(teammate.player);
+			++awaiting_team_sync[teammate.player];
 			NetServer::SendPacketToPlayer(teammate.player, STOC_GAME_MSG, taken);
 		}
 	}
@@ -2121,8 +2121,8 @@ void GenericDuel::TeamUndo(DuelPlayer* dp, uint8_t kind) {
 		// Freeze the requesting team until the opponents decide
 		if(team_takeover_timer)
 			event_del(team_takeover_timer);
-		for(auto& dueler : TeamOf(team))
-			dueler.player->state = 0xff;
+		for(auto& dueler : TeamOf(team)) // a confirmation still on its way must get through
+			dueler.player->state = awaiting_team_sync.count(dueler.player) ? CTOS_TEAM_SYNC : 0xff;
 		uint8_t ask[4] = { MSG_TEAM_UNDO, TEAM_UNDO_ASK, team, actor };
 		NetServer::SendBufferToPlayer(nullptr, STOC_GAME_MSG, ask, sizeof(ask));
 		for(uint8_t i = 0; i < team_count; ++i) {
@@ -2193,8 +2193,7 @@ void GenericDuel::TeamRebuildTo(size_t responses) {
 	cur_player[0] = players.home_iterator->player;
 	cur_player[1] = players.opposing_iterator->player;
 	std::fill(std::begin(team_is_out), std::end(team_is_out), false);
-	team_prompt_open = -1;
-	awaiting_team_sync.clear();
+	team_prompt_open = -1; // awaiting_team_sync stays: those confirmations still arrive
 	team_piles_dirty = false;
 	team_last_prompt_team = -1;
 	team_retries = 0;
@@ -2284,11 +2283,15 @@ void GenericDuel::TeamResync() {
 		SendTeamPrompt(static_cast<uint8_t>(team_last_prompt_team), team_last_prompt);
 }
 void GenericDuel::TeamSync(DuelPlayer* dp) {
-	if(!team_play || !awaiting_team_sync.erase(dp))
+	const auto owed = awaiting_team_sync.find(dp);
+	// Beaten to it more than once: only the last confirmation puts them in step. After an earlier one
+	// an answer to a prompt that is already closed may still follow, and would count for the next.
+	if(!team_play || owed == awaiting_team_sync.end() || --owed->second > 0)
 		return;
+	awaiting_team_sync.erase(owed);
 	// Their client is now in step with the server: let them answer any prompt open for their team
 	const uint8_t team = TeamOfPlayer(dp);
-	dp->state = (team_prompt_open == team && TeamIsRecipient(dp)) ? CTOS_RESPONSE : 0xff;
+	dp->state = (team_undo_pending < 0 && team_prompt_open == team && TeamIsRecipient(dp)) ? CTOS_RESPONSE : 0xff;
 }
 void GenericDuel::TimeConfirm([[maybe_unused]] DuelPlayer* dp) {
 	return;

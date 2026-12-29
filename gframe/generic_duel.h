@@ -240,7 +240,7 @@ protected:
 	int8_t team_prompt_open{ -1 };
 	// Team play: duelists told their prompt was taken, until they confirm with CTOS_TEAM_SYNC.
 	// Any answer they sent before that confirmation is stale and must be dropped.
-	std::set<DuelPlayer*> awaiting_team_sync;
+	std::map<DuelPlayer*, int> awaiting_team_sync; // how many confirmations each one still owes
 	// Team play practice (no opponents): a stand-in with no Deck and no connection fills the empty
 	// team, so the duel runs as usual. The server passes its turns (action menus, chain windows) and
 	// gives any other choice it would make to the practising team.
