@@ -3,6 +3,7 @@
 
 #include <cmath>
 #include <unordered_map>
+#include <array>
 #include <vector>
 #include <list>
 #include <atomic>
@@ -230,7 +231,8 @@ struct host_creation_panel_elements {
 	irr::gui::IGUIComboBox* cbHostLFList;
 	// How teammates play: see HOST_MODE_*
 	irr::gui::IGUIComboBox* cbHostMode;
-	enum HostMode : int { HOST_MODE_TEAM_PLAY, HOST_MODE_THREE_WAY, HOST_MODE_TAG, HOST_MODE_RELAY };
+	enum HostMode : int { HOST_MODE_TEAM_PLAY, HOST_MODE_THREE_WAY, HOST_MODE_FOUR_WAY, HOST_MODE_TAG, HOST_MODE_RELAY };
+	static constexpr bool IsMultiMode(int mode) { return mode == HOST_MODE_THREE_WAY || mode == HOST_MODE_FOUR_WAY; }
 	irr::gui::IGUIButton* btnHandView; // team play: cycles my hand / partner hand / both
 	irr::gui::IGUIButton* btnPartnerPrompts; // team play: show / hide my teammate's prompts (local)
 	irr::gui::IGUIButton* btnTeamUndo; // team play: ask the opponents to undo our last action
@@ -435,6 +437,7 @@ struct game_field_elements {
 	irr::gui::IGUIWindow* wFTSelect;
 	irr::gui::IGUIButton* btnFirst;
 	irr::gui::IGUIButton* btnSecond;
+	irr::gui::IGUIButton* btnFirstTeam[DuelInfo::MAX_TEAMS]; // three or four teams: which one goes first
 	//message
 	irr::gui::IGUIWindow* wMessage;
 	irr::gui::IGUIStaticText* stMessage;
@@ -613,6 +616,17 @@ public:
 	// The inverse of LocalPlayer: the core team shown on a side, as an index and as sent to the server
 	uint8_t CoreTeam(uint8_t side) const;
 	uint8_t WireTeam(uint8_t side) const;
+	// Three or four teams: the roll for who picks the first team, shown until the duel starts
+	struct {
+		std::vector<std::array<uint8_t, DuelInfo::MAX_TEAMS>> rounds; // what every lobby team rolled, 0: nothing
+		size_t round{ 0 };
+		bool rolling{ false };
+		int winner{ -1 };
+	} dice;
+	std::wstring LobbyTeamName(int lobby_team) const;
+	void ShowFirstTeamSelect();
+	void DrawDice();
+	irr::core::recti PhaseButtonArea() const;
 	int Sides() const { return dInfo.team_count; }
 	// How far a side is turned around the centre of the board
 	float SideAngle(int side) const;
@@ -783,7 +797,7 @@ public:
 	bool should_reload_skin;
 	bool should_refresh_hands;
 	bool current_topdown;
-	bool multi_camera{ false };
+	int multi_camera{ 0 }; // number of teams the camera is set up for, 0 for two
 	bool current_keep_aspect_ratio;
 	bool needs_to_acknowledge_discord_host{ false };
 	//GUI

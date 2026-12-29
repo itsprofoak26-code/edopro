@@ -3,6 +3,7 @@
 
 #include <vector>
 #include <set>
+#include <array>
 #include <map>
 #include <string>
 #include <tuple>
@@ -92,7 +93,7 @@ public:
 	std::map<uint64_t, int> player_desc_hints[MAX_SIDES];
 	// Team play: restrictions binding one duelist ("you cannot Special Summon this turn..."), counted
 	// by [local team][duelist]: { is a restriction (else: only its text), card code, text }
-	std::map<std::tuple<bool, uint32_t, uint64_t>, int> team_locks[MAX_SIDES][3];
+	std::array<std::map<std::tuple<bool, uint32_t, uint64_t>, int>, 3> team_locks[MAX_SIDES];
 	bool IsTeamLocked(const ClientCard* pcard) const;
 	std::wstring TeamLockText(const ClientCard* pcard) const;
 	bool grave_act[MAX_SIDES];

@@ -1092,8 +1092,8 @@ void ClientField::GetCardDrawCoordinates(ClientCard* pcard, irr::core::vector3df
 			hand_slot = before;
 		}
 		if(multi) {
-			// Behind the Spell & Trap Zones, as wide as them at most
-			const float step = count > 1 ? std::min(0.8f, 4.8f / (count - 1)) : 0.0f;
+			// Behind the Spell & Trap Zones, as wide as them at most (with four teams the phase buttons are next to one)
+			const float step = count > 1 ? std::min(0.8f, (mainGame->Sides() == 3 ? 4.8f : 4.0f) / (count - 1)) : 0.0f;
 			const float x = step * (static_cast<float>(hand_slot) - (count - 1) / 2.0f);
 			const float y = (mainGame->Sides() == 3 ? 4.72f : 5.92f) - (pcard->is_hovered ? 0.2f : 0.0f);
 			*t = mainGame->SidePoint(controler, x, y, 0.1f + 0.001f * hand_slot);

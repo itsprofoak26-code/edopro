@@ -968,8 +968,8 @@ bool MenuHandler::OnEvent(const irr::SEvent& event) {
 		case irr::gui::EGET_COMBO_BOX_CHANGED: {
 			switch (id) {
 			case COMBOBOX_HOST_MODE: {
-				// Three teams are all of the first number's size
-				mainGame->ebTeam2->setEnabled(mainGame->cbHostMode->getSelected() != Game::HOST_MODE_THREE_WAY);
+				// Three or four teams are all of the first number's size
+				mainGame->ebTeam2->setEnabled(!Game::IsMultiMode(mainGame->cbHostMode->getSelected()));
 				break;
 			}
 			case COMBOBOX_DUEL_RULE: {

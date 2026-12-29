@@ -371,6 +371,10 @@ void Game::Initialize() {
 	defaultStrings.emplace_back(btnFirst, 100);
 	btnSecond = env->addButton(Scale(10, 60, 220, 85), wFTSelect, BUTTON_SECOND, gDataManager->GetSysString(101).data());
 	defaultStrings.emplace_back(btnSecond, 101);
+	for(int i = 0; i < DuelInfo::MAX_TEAMS; ++i) {
+		btnFirstTeam[i] = env->addButton(Scale(10, 30 + 30 * i, 310, 55 + 30 * i), wFTSelect, BUTTON_FIRST_TEAM_1 + i, L"");
+		btnFirstTeam[i]->setVisible(false);
+	}
 	//message (310)
 	wMessage = env->addWindow(Scale(490, 200, 840, 340), false, gDataManager->GetSysString(1216).data());
 	defaultStrings.emplace_back(wMessage, 1216);
@@ -1191,7 +1195,7 @@ void Game::PopulateGameHostWindows() {
 		cbHostMode = AddComboBox(env, Scale(230, 95, 370, 120), tDuelSettings, COMBOBOX_HOST_MODE);
 		ReloadCBHostMode();
 		cbHostMode->setSelected(HOST_MODE_TEAM_PLAY);
-		cbHostMode->setToolTipText(L"Team Play: teammates all play at the same time, each with their own hand, Deck and Extra Deck.\n3-way: three teams of the same size (set the first number).\nTag / Relay: the official modes, one player at a time.");
+		cbHostMode->setToolTipText(L"Team Play: teammates all play at the same time, each with their own hand, Deck and Extra Deck.\n3-way and 4-way: three or four teams of the same size (set the first number).\nTag / Relay: the official modes, one player at a time.");
 		defaultStrings.emplace_back(env->addStaticText(gDataManager->GetSysString(1237).data(), Scale(20, 100, 320, 120), false, false, tDuelSettings), 1237);
 		ebTimeLimit = env->addEditBox(WStr(gGameConfig->timeLimit), Scale(140, 95, 220, 120), true, tDuelSettings, EDITBOX_NUMERIC);
 		ebTimeLimit->setTextAlignment(irr::gui::EGUIA_CENTER, irr::gui::EGUIA_CENTER);
@@ -1937,7 +1941,7 @@ irr::core::vector3df getTarget() {
 }
 irr::core::vector3df getPosition() {
 	if(mainGame->dInfo.isInDuel && mainGame->dInfo.IsMulti())
-		return { FIELD_X, 0.f, 13.0f };
+		return { FIELD_X, 0.f, mainGame->Sides() == 3 ? 13.0f : 16.4f };
 	if(gGameConfig->topdown_view)
 		return { FIELD_X, 0.f, FIELD_Z * 1.4f };
 	return { FIELD_X, FIELD_Y, FIELD_Z };
@@ -2078,7 +2082,7 @@ bool Game::MainLoop() {
 		atkdy = (float)sin(atkframe);
 		driver->beginScene(true, true, irr::video::SColor(0, 0, 0, 0));
 		gMutex.lock();
-		if(const bool multi = dInfo.isInDuel && dInfo.IsMulti(); multi != multi_camera) {
+		if(const int multi = dInfo.isInDuel && dInfo.IsMulti() ? dInfo.team_count : 0; multi != multi_camera) {
 			multi_camera = multi;
 			UpdateCameraPosition();
 			ResizePhaseButtons();
@@ -2120,6 +2124,7 @@ bool Game::MainLoop() {
 			smgr->drawAll();
 			driver->setMaterial(irr::video::IdentityMaterial);
 			ClearZBuffer(driver);//Without this, "animations" are drawn behind everything
+			DrawDice();
 		} else if(is_building) {
 			if(is_siding)
 				discord.UpdatePresence(DiscordWrapper::DECK_SIDING);
@@ -3319,10 +3324,35 @@ int Game::GetMasterRule(uint64_t param, uint32_t forbidden, int* truerule) {
 	else
 		return 2;
 }
+// Three or four teams: the middle of the board is taken, so the buttons go to the free space at the bottom
+// right: a column with three teams, two columns above the last team's panel with four
+irr::core::recti Game::PhaseButtonArea() const {
+	return Sides() == 4 ? irr::core::recti(912, 431, 1020, 503) : irr::core::recti(955, 425, 1005, 595);
+}
+std::wstring Game::LobbyTeamName(int lobby_team) const {
+	const bool own = !dInfo.IsObserver() && dInfo.player_type / std::max(dInfo.team1, 1) == lobby_team;
+	return epro::format(own ? L"Team {} (you)" : L"Team {}", lobby_team + 1);
+}
+// "Go first" or "Go second"; with three or four teams, which team goes first
+void Game::ShowFirstTeamSelect() {
+	const bool multi = dInfo.IsMulti();
+	btnFirst->setVisible(!multi);
+	btnSecond->setVisible(!multi);
+	for(int i = 0; i < DuelInfo::MAX_TEAMS; ++i) {
+		btnFirstTeam[i]->setVisible(multi && i < dInfo.team_count);
+		btnFirstTeam[i]->setText(epro::format(L"{} goes first", LobbyTeamName(i)).data());
+	}
+	if(multi) {
+		const int top = 160 + 40 * dInfo.team_count; // below the dice
+		wFTSelect->setRelativePosition(ResizeWin(503, top, 823, top + 35 + 30 * dInfo.team_count));
+	} else
+		wFTSelect->setRelativePosition(ResizeWin(550, 240, 780, 340));
+	PopupElement(wFTSelect);
+}
 void Game::ResizePhaseButtons() {
 	if(dInfo.IsMulti()) {
-		// The middle of the board is taken: a column in the free corner at the bottom right
-		wPhase->setRelativePosition(Resize(955, 425, 1005, 595));
+		const auto area = PhaseButtonArea();
+		wPhase->setRelativePosition(Resize(area.UpperLeftCorner.X, area.UpperLeftCorner.Y, area.LowerRightCorner.X, area.LowerRightCorner.Y));
 		return;
 	}
 	if(gGameConfig->alternative_phase_layout) {
@@ -3371,7 +3401,7 @@ void Game::SetPhaseButtons(bool visibility) {
 	// set the phase window to the "default" size so that it's easier to
 	// work with the relative button positions by using non scaled values
 	if(dInfo.IsMulti())
-		wPhase->setRelativePosition({ 955, 425, 1005, 595 });
+		wPhase->setRelativePosition(PhaseButtonArea());
 	else if(gGameConfig->alternative_phase_layout)
 		wPhase->setRelativePosition({ 940, 80, 990, 340 });
 	else if(dInfo.HasFieldFlag(DUEL_3_COLUMNS_FIELD | DUEL_EMZONE))
@@ -3381,10 +3411,13 @@ void Game::SetPhaseButtons(bool visibility) {
 
 	auto UpdatePhaseButtons = [&] {
 		if(dInfo.IsMulti()) {
-			int y = 0;
+			int i = 0;
 			for(auto* button : { btnDP, btnSP, btnM1, btnBP, btnM2, btnEP, btnShuffle }) {
-				button->setRelativePosition(irr::core::recti(0, y, 50, y + 20));
-				y += 24;
+				if(Sides() == 4)
+					button->setRelativePosition(irr::core::recti(56 * (i % 2), 18 * (i / 2), 56 * (i % 2) + 52, 18 * (i / 2) + 17));
+				else
+					button->setRelativePosition(irr::core::recti(0, 24 * i, 50, 24 * i + 20));
+				++i;
 			}
 			return;
 		}
@@ -3621,6 +3654,7 @@ void Game::ReloadCBHostMode() {
 	cbHostMode->clear();
 	cbHostMode->addItem(L"Team Play");
 	cbHostMode->addItem(L"Team Play 3-way");
+	cbHostMode->addItem(L"Team Play 4-way");
 	cbHostMode->addItem(gDataManager->GetSysString(1246).data());
 	cbHostMode->addItem(gDataManager->GetSysString(1247).data());
 	if(selected >= 0)

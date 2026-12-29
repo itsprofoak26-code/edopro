@@ -97,9 +97,12 @@ void Game::DrawMultiBoard() {
 irr::core::recti Game::TeamPanelRect(int side) {
 	const int rows = std::max<int>(1, dInfo.team_sizes[CoreTeam(static_cast<uint8_t>(side))]);
 	const int height = 46 + 15 * rows;
-	const bool right = side == Sides() - 1, bottom = side == 0;
-	const int x = right ? 870 : 304, y = bottom ? 614 - height : 6; // above the chat box
-	return Resize(x, y, x + 150, y + height);
+	// In the corner clockwise of the team's side. With four teams the board needs more of the width
+	const bool four = Sides() == 4;
+	const bool right = side >= 2, bottom = side == 0 || side == 3;
+	const int width = four ? 140 : 150;
+	const int x = right ? 1020 - width : 304, y = bottom ? 614 - height : 6; // above the chat box
+	return Resize(x, y, x + width, y + height);
 }
 void Game::DrawTeamPanels() {
 	for(int side = 0; side < Sides(); ++side) {
@@ -116,7 +119,7 @@ void Game::DrawTeamPanels() {
 			row.UpperLeftCorner.X = row.LowerRightCorner.X - static_cast<irr::s32>(textFont->getDimensionustring(text).Width);
 			return row;
 		};
-		const bool own = side == 0;
+		const bool bottom = side == 0 || side == 3;
 		driver->draw2DRectangle(irr::video::SColor(turn ? 0xc0303030 : 0xa0101010), panel);
 		driver->draw2DRectangleOutline(panel, turn ? irr::video::SColor(0xffffe060) : SideColor(side, 0xff));
 		textFont->drawustring(SideName(side), Row(3, 19), SideColor(side, 0xff), false, true);
@@ -126,7 +129,7 @@ void Game::DrawTeamPanels() {
 			textFont->drawustring(L"TURN", Tag(L"TURN"), 0xffffe060, false, true, &panel);
 		if(dInfo.battle_token[side]) {
 			// Battle Token: safe from direct attacks. Hangs on the panel's inner edge
-			const auto edge = own ? y1 - ResizeY(18) : panel.LowerRightCorner.Y;
+			const auto edge = bottom ? y1 - ResizeY(18) : panel.LowerRightCorner.Y;
 			const irr::core::recti badge(x1, edge, x2, edge + ResizeY(18));
 			driver->draw2DRectangle(irr::video::SColor(0xffd8a020), badge);
 			driver->draw2DRectangleOutline(badge, 0xfffff0a0);
@@ -154,10 +157,60 @@ void Game::DrawTeamPanels() {
 		}
 		if(lpcstring.size() && lpplayer == side) {
 			const auto badge = dInfo.battle_token[side] ? ResizeY(18) : 0;
-			const auto top = own ? y1 - badge - ResizeY(44) : panel.LowerRightCorner.Y + badge;
+			const auto top = bottom ? y1 - badge - ResizeY(44) : panel.LowerRightCorner.Y + badge;
 			const irr::core::recti change(x1, top, x2, top + ResizeY(44));
 			DrawShadowText(lpcFont, lpcstring, change, Resize(0, 2, 2, 0), (lpcalpha << 24) | lpccolor, (lpcalpha << 24) | 0x00ffffff, true);
 		}
+	}
+}
+// The roll for who picks the first team: a row per lobby team with its die
+void Game::DrawDice() {
+	const auto teams = dInfo.team_count;
+	if(!dInfo.IsMulti() || dInfo.isStarted || dice.rounds.empty() || dice.round >= dice.rounds.size())
+		return;
+	constexpr int X1 = 503, X2 = 823, Y = 110, ROW = 40;
+	const auto& rolls = dice.rounds[dice.round];
+	const auto panel = Resize(X1, Y, X2, Y + 40 + ROW * teams);
+	driver->draw2DRectangle(irr::video::SColor(0xe0101018), panel);
+	driver->draw2DRectangleOutline(panel, irr::video::SColor(0xffc0c0c0));
+	std::wstring title = dice.round ? L"Tie for the highest roll: roll again" : L"The highest roll picks who goes first";
+	if(dice.winner >= 0)
+		title = epro::format(L"{} picks who goes first", LobbyTeamName(dice.winner));
+	textFont->drawustring(title, Resize(X1, Y + 6, X2, Y + 32), 0xffffffff, true, true, &panel);
+	for(int team = 0; team < teams; ++team) {
+		const int y = Y + 36 + ROW * team;
+		const bool won = dice.winner == team, out = !rolls[team];
+		if(won)
+			driver->draw2DRectangle(irr::video::SColor(0x60d8a020), Resize(X1 + 4, y, X2 - 4, y + ROW - 2));
+		std::wstring names;
+		const int size = std::max(dInfo.team1, 1);
+		for(int seat = team * size; seat < (team + 1) * size; ++seat) {
+			const auto& list = seat < size ? dInfo.selfnames : dInfo.opponames;
+			const size_t index = seat < size ? seat : seat - size;
+			if(index < list.size())
+				names += (names.empty() ? L"" : L", ") + list[index];
+		}
+		const irr::video::SColor color = won ? 0xffffe060 : out ? 0xff808080 : 0xffffffff;
+		const auto text = Resize(X1 + 12, y + 2, X2 - 52, y + 19), below = Resize(X1 + 12, y + 19, X2 - 52, y + 36);
+		textFont->drawustring(LobbyTeamName(team), text, color, false, true, &text);
+		textFont->drawustring(names, below, out ? 0xff707070 : 0xffb8b8b8, false, true, &below);
+		// A team that is out of a later round keeps its last roll, greyed
+		int face = rolls[team];
+		for(size_t round = dice.round; !face && round > 0;)
+			face = dice.rounds[--round][team];
+		if(dice.rolling && !out)
+			face = 1 + static_cast<int>((device->getTimer()->getRealTime() / 70 + team * 2) % 6);
+		const int left = X2 - 44, top = y + 3;
+		driver->draw2DRectangle(irr::video::SColor(out ? 0xff707070 : 0xfff4f4f4), Resize(left, top, left + 32, top + 32));
+		driver->draw2DRectangleOutline(Resize(left, top, left + 32, top + 32), irr::video::SColor(won ? 0xffffe060 : 0xff303030));
+		auto Pip = [&](int column, int row) {
+			const int px = left + 4 + 9 * column, py = top + 4 + 9 * row;
+			driver->draw2DRectangle(irr::video::SColor(0xff202020), Resize(px, py, px + 6, py + 6));
+		};
+		if(face % 2) Pip(1, 1);
+		if(face > 1) { Pip(0, 0); Pip(2, 2); }
+		if(face > 3) { Pip(2, 0); Pip(0, 2); }
+		if(face == 6) { Pip(0, 1); Pip(2, 1); }
 	}
 }
 void Game::DrawBackGround() {

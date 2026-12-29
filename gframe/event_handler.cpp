@@ -83,6 +83,16 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
 				DuelClient::SendPacketToServer(CTOS_TP_RESULT, cstr);
 				break;
 			}
+			case BUTTON_FIRST_TEAM_1:
+			case BUTTON_FIRST_TEAM_2:
+			case BUTTON_FIRST_TEAM_3:
+			case BUTTON_FIRST_TEAM_4: {
+				mainGame->HideElement(mainGame->wFTSelect);
+				CTOS_TPResult cstr;
+				cstr.res = static_cast<uint8_t>(id - BUTTON_FIRST_TEAM_1);
+				DuelClient::SendPacketToServer(CTOS_TP_RESULT, cstr);
+				break;
+			}
 			case BUTTON_REPLAY_START: {
 				if(!mainGame->dInfo.isReplay)
 					break;

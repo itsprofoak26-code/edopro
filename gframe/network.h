@@ -333,6 +333,9 @@ public:
 #define STOC_CHAT_2			0xf3
 
 #define STOC_NEW_REPLAY			0x30
+// Three or four teams, before the duel: team count, number of rounds, then per round what every lobby team
+// rolled (0: not rolling), then the lobby team that picks who goes first
+#define STOC_TEAM_DICE			0x31
 
 #define PLAYERCHANGE_OBSERVE	0x8
 #define PLAYERCHANGE_READY		0x9

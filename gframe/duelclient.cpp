@@ -258,8 +258,8 @@ catch(...) { what = def; }
 			}
 #undef TOI
 			cscg.info.team_count = 2;
-			if(mainGame->cbHostMode->getSelected() == Game::HOST_MODE_THREE_WAY) {
-				cscg.info.team_count = 3;
+			if(Game::IsMultiMode(mainGame->cbHostMode->getSelected())) {
+				cscg.info.team_count = mainGame->cbHostMode->getSelected() == Game::HOST_MODE_FOUR_WAY ? 4 : 3;
 				cscg.info.team2 = cscg.info.team1;
 			}
 			if(mainGame->cbHostMode->getSelected() == Game::HOST_MODE_TEAM_PLAY || cscg.info.team_count > 2)
@@ -750,7 +750,40 @@ void DuelClient::HandleSTOCPacketLanAsync(const std::vector<uint8_t>& data) {
 	}
 	case STOC_SELECT_TP: {
 		std::lock_guard<epro::mutex> lock(mainGame->gMutex);
-		mainGame->PopupElement(mainGame->wFTSelect);
+		mainGame->ShowFirstTeamSelect();
+		break;
+	}
+	case STOC_TEAM_DICE: {
+		if(len < 3)
+			break;
+		const size_t teams = pdata[0], rounds = pdata[1];
+		if(teams != mainGame->dInfo.team_count || teams > DuelInfo::MAX_TEAMS || !rounds || len < 3 + teams * rounds)
+			break;
+		std::unique_lock<epro::mutex> lock(mainGame->gMutex);
+		auto& dice = mainGame->dice;
+		dice.rounds.clear();
+		dice.winner = -1;
+		for(size_t round = 0; round < rounds; ++round) {
+			auto& rolls = dice.rounds.emplace_back();
+			std::copy_n(pdata + 2 + round * teams, teams, rolls.begin());
+		}
+		mainGame->stHintMsg->setVisible(false);
+		for(size_t round = 0; round < rounds; ++round) {
+			std::wstring text = round ? L"Tie, roll again:" : L"Dice roll:";
+			for(size_t team = 0; team < teams; ++team) {
+				if(dice.rounds[round][team])
+					text += epro::format(L" Team {} [{}]", team + 1, dice.rounds[round][team]);
+			}
+			mainGame->AddLog(text);
+			dice.round = round;
+			dice.rolling = true;
+			gSoundManager->PlaySoundEffect(SoundManager::SFX::DICE);
+			mainGame->WaitFrameSignal(45, lock);
+			dice.rolling = false;
+			mainGame->WaitFrameSignal(round + 1 < rounds ? 70 : 30, lock);
+		}
+		dice.winner = pdata[2 + rounds * teams] % teams;
+		mainGame->AddLog(epro::format(L"{} picks who goes first", mainGame->LobbyTeamName(dice.winner)));
 		break;
 	}
 	case STOC_HAND_RESULT: {
@@ -1133,6 +1166,8 @@ void DuelClient::HandleSTOCPacketLanAsync(const std::vector<uint8_t>& data) {
 			mainGame->dInfo.isTeam1 = mainGame->dInfo.isFirst;
 		}
 		for(auto& current : mainGame->dInfo.current_player) current = 0;
+		mainGame->dice.rounds.clear();
+		mainGame->dice.winner = -1;
 		match_kill = 0;
 		replay_stream.clear();
 		break;
@@ -1857,6 +1892,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
 			mainGame->showcard = 0;
 		}
 		mainGame->dInfo.isStarted = true;
+		mainGame->dice.rounds.clear();
 		mainGame->dInfo.isFirst = (playertype & 0xf) ? false : true;
 		if(mainGame->dInfo.IsMulti()) {
 			auto& info = mainGame->dInfo;

@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <random>
 #include "generic_duel.h"
 #include "netserver.h"
 #include "game.h"
@@ -656,10 +657,17 @@ void GenericDuel::RematchResult(DuelPlayer* dp, uint8_t rematch) {
 void GenericDuel::TPResult(DuelPlayer* dp, uint8_t tp) {
 	if(dp->state != CTOS_TP_RESULT)
 		return;
+	if(IsMulti() && tp >= team_count)
+		return;
 	IteratePlayers([](DuelPlayer* dueler) {
 		dueler->state = 0xff;
 	});
 	duel_stage = DUEL_STAGE_DUELING;
+	if(IsMulti()) {
+		SetFirstTeam(tp);
+		BeginDuel();
+		return;
+	}
 	if(swapped) tp = 1 - tp;
 	if((!swapped && ((tp == 1 && IsIn(players.opposing, dp)) || (tp == 0 && IsIn(players.home, dp)))) ||
 		(swapped && ((tp == 0 && IsIn(players.opposing, dp)) || (tp == 1 && IsIn(players.home, dp))))) {
@@ -678,15 +686,41 @@ void GenericDuel::TPResult(DuelPlayer* dp, uint8_t tp) {
 	dp->state = CTOS_RESPONSE;
 	BeginDuel();
 }
-// Three or four teams: chance decides which team goes first; the others follow in turn order
+// Three or four teams: every team rolls a die, and the highest one picks which team goes first; the others
+// follow clockwise. Teams that share the highest roll, and only those, roll again.
 void GenericDuel::StartMultiDuel() {
 	IteratePlayers([](DuelPlayer* dueler) {
 		dueler->state = 0xff;
 	});
 	auto rnd = Utils::GetRandomNumberGenerator();
-	SetFirstTeam(static_cast<uint8_t>(rnd() % team_count));
-	duel_stage = DUEL_STAGE_DUELING;
-	BeginDuel();
+	constexpr size_t MAX_ROUNDS = 100;
+	std::vector<uint8_t> packet{ static_cast<uint8_t>(team_count), 0 };
+	std::vector<uint8_t> rolling;
+	for(uint8_t team = 0; team < team_count; ++team)
+		rolling.push_back(team);
+	while(rolling.size() > 1 && packet[1] < MAX_ROUNDS) {
+		std::vector<uint8_t> rolls(team_count);
+		for(const auto team : rolling)
+			rolls[team] = static_cast<uint8_t>(std::uniform_int_distribution<>(1, 6)(rnd));
+		const auto highest = *std::max_element(rolls.begin(), rolls.end());
+		rolling.clear();
+		for(uint8_t team = 0; team < team_count; ++team) {
+			if(rolls[team] == highest)
+				rolling.push_back(team);
+		}
+		packet.insert(packet.end(), rolls.begin(), rolls.end());
+		++packet[1];
+	}
+	const auto winner = rolling.front();
+	packet.push_back(winner);
+	NetServer::SendBufferToPlayer(nullptr, STOC_TEAM_DICE, packet.data(), packet.size());
+	ResendToAll();
+	duel_stage = DUEL_STAGE_FIRSTGO;
+	// Any of its duelists may pick; the first answer counts
+	for(auto& dueler : TeamOf(static_cast<uint8_t>((winner + team_count - first_team) % team_count))) {
+		NetServer::SendPacketToPlayer(dueler, STOC_SELECT_TP);
+		dueler.player->state = CTOS_TP_RESULT;
+	}
 }
 void GenericDuel::SetFirstTeam(uint8_t lobby_team) {
 	const int shift = (lobby_team + team_count - first_team) % team_count;
