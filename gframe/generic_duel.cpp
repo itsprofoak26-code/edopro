@@ -2155,7 +2155,7 @@ void GenericDuel::TeamUndo(DuelPlayer* dp, uint8_t kind) {
 	}
 	const uint8_t requester = static_cast<uint8_t>(team_undo_pending);
 	team_undo_pending = -1;
-	uint8_t result[4] = { MSG_TEAM_UNDO, kind == 1 ? TEAM_UNDO_ACCEPTED : TEAM_UNDO_REJECTED, team, actor };
+	uint8_t result[4] = { MSG_TEAM_UNDO, static_cast<uint8_t>(kind == 1 ? TEAM_UNDO_ACCEPTED : TEAM_UNDO_REJECTED), team, actor };
 	TeamSendToAll(result, sizeof(result));
 	if(kind == 2) {
 		// Rejected: give the requesting team its action menu back

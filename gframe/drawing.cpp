@@ -773,7 +773,8 @@ void Game::DrawMisc() {
 	}
 	/*driver->draw2DRectangle(Resize(632, 10, 688, 30), 0x00000000, 0x00000000, 0xffffffff, 0xffffffff);
 	driver->draw2DRectangle(Resize(632, 30, 688, 50), 0xffffffff, 0xffffffff, 0x00000000, 0x00000000);*/
-	DrawShadowText(lpcFont, gDataManager->GetNumString(dInfo.turn), Resize(635, 5, 685, 40), Resize(0, 0, 2, 0), skin::DUELFIELD_TURN_COUNT_VAL, 0x80000000, true);
+	// With four teams the free middle of the board, as a hand is at the top
+	DrawShadowText(lpcFont, gDataManager->GetNumString(dInfo.turn), Sides() == 4 ? Resize(638, 302, 688, 337) : Resize(635, 5, 685, 40), Resize(0, 0, 2, 0), skin::DUELFIELD_TURN_COUNT_VAL, 0x80000000, true);
 #undef DRAWRECT
 #undef LPCOLOR
 #undef SKCOLOR
@@ -933,6 +934,8 @@ void Game::DrawStackIndicator(epro::wstringview text, const Materials::QuadVerte
 	if(dInfo.IsMulti()) { // on the edge nearest to the pile's team
 		x0 = (v[2].Pos.X + v[3].Pos.X) / 2.0f;
 		y0 = (v[2].Pos.Y + v[3].Pos.Y) / 2.0f;
+		if(Sides() == 4 && std::abs(v[2].Pos.X - v[3].Pos.X) < 0.1f) // on its side: further in, clear of the phase buttons
+			x0 = x0 * 0.6f + v[0].Pos.X * 0.4f;
 	}
 	auto coords = device->getSceneManager()->getSceneCollisionManager()->getScreenCoordinatesFrom3DPosition({ x0, y0, 0 });
 	DrawShadowText(numFont, utext, irr::core::recti(coords.X - dim.Width, coords.Y - dim.Height, coords.X + dim.Width, coords.Y + dim.Height),

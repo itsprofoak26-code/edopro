@@ -3350,6 +3350,8 @@ void Game::ShowFirstTeamSelect() {
 	PopupElement(wFTSelect);
 }
 void Game::ResizePhaseButtons() {
+	// With four teams a hand and a Deck are where the hint usually is: a thin line above them
+	stHintMsg->setRelativePosition(Sides() == 4 ? ResizeWin(552, 1, 774, 19) : ResizeWin(500, 60, 820, 90));
 	if(dInfo.IsMulti()) {
 		const auto area = PhaseButtonArea();
 		wPhase->setRelativePosition(Resize(area.UpperLeftCorner.X, area.UpperLeftCorner.Y, area.LowerRightCorner.X, area.LowerRightCorner.Y));
