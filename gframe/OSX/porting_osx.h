@@ -12,6 +12,10 @@ void toggleFullScreen();
 std::string getWindowRect(void* window);
 void setWindowRect(void* window, const char* rect_string);
 
+// The .app folder, and the program inside it
+std::string getBundlePath();
+std::string getExecutablePath();
+
 void nameThread(const char* name);
 
 }

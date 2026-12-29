@@ -867,12 +867,17 @@ namespace ygo {
 			[[maybe_unused]] const auto* path_cstr = path.data();
 			const auto& workdir = GetWorkingDirectory();
 			const auto* workdir_cstr = workdir.data();
+#if EDOPRO_MACOS
+			// This very copy: the official client may be installed as well
+			const auto bundle = porting::getBundlePath();
+			const auto* bundle_cstr = bundle.data();
+#endif
 			auto pid = vfork();
 			if(pid == 0) {
 #if EDOPRO_LINUX
 				execl(path_cstr, path_cstr, "-C", workdir_cstr, "-l", nullptr);
 #else
-				execlp("open", "open", "-b", "io.github.edo9300.ygoprodll", "--args", "-C", workdir_cstr, "-l", nullptr);
+				execlp("open", "open", "-n", bundle_cstr, "--args", "-C", workdir_cstr, "-l", nullptr);
 #endif
 				_exit(EXIT_FAILURE);
 			}

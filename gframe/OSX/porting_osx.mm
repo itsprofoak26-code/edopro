@@ -100,6 +100,20 @@ void setWindowRect(void* _window, const char* rect_string) {
 		[Window setFrame : frame display : YES];
 }
 
+std::string getBundlePath() {
+	@autoreleasepool {
+		const char* path = [[[NSBundle mainBundle] bundlePath] UTF8String];
+		return path ? path : "";
+	}
+}
+
+std::string getExecutablePath() {
+	@autoreleasepool {
+		const char* path = [[[NSBundle mainBundle] executablePath] UTF8String];
+		return path ? path : "";
+	}
+}
+
 void nameThread(const char* name) {
 	@autoreleasepool {
 		NSThread* thread = [NSThread currentThread];

@@ -12,6 +12,7 @@
 #endif //EDOPRO_WINDOWS
 #include "file_stream.h"
 #include <nlohmann/json.hpp>
+#include <array>
 #include <atomic>
 #include "logging.h"
 #include "epro_thread.h"
@@ -105,6 +106,13 @@ static CURLcode curlPerform(const char* url, void* payload, void* payload2 = nul
 
 namespace ygo {
 
+#if EDOPRO_MACOS
+// macOS kills a program whose files are written over while it runs: they are moved away first
+static std::array<epro::path_string, 2> RunningFiles() {
+	return { porting::getExecutablePath(), epro::format("{}/libocgcore.dylib", Utils::GetWorkingDirectory()) };
+}
+#endif
+
 void ClientUpdater::StartUnzipper(unzip_callback callback, void* payload) {
 #if EDOPRO_ANDROID
 	porting::installUpdate(epro::format("{}" UPDATES_FOLDER ".apk", Utils::GetWorkingDirectory(), update_urls.front().name));
@@ -135,6 +143,11 @@ void ClientUpdater::Unzip(void* payload, unzip_callback callback) {
 	const auto& corepath = ygo::Utils::GetCorePath();
 	Utils::FileMove(corepath, epro::format(EPRO_TEXT("{}.old"), corepath));
 #endif
+#if EDOPRO_MACOS
+	const auto running = RunningFiles();
+	for(const auto& file : running)
+		Utils::FileMove(file, epro::format("{}.old", file));
+#endif
 	unzip_payload cbpayload{};
 	UnzipperPayload uzpl;
 	uzpl.payload = payload;
@@ -151,6 +164,13 @@ void ClientUpdater::Unzip(void* payload, unzip_callback callback) {
 #if EDOPRO_WINDOWS
 	if(!Utils::FileExists(corepath)) {
 		Utils::FileMove(epro::format(EPRO_TEXT("{}.old"), corepath), corepath);
+	}
+#endif
+#if EDOPRO_MACOS
+	for(const auto& file : running) {
+		if(!Utils::FileExists(file))
+			Utils::FileMove(epro::format("{}.old", file), file);
+		chmod(file.data(), 0755);
 	}
 #endif
 	Utils::Reboot();
@@ -249,6 +269,10 @@ static inline void DeleteOld() {
 #endif
 #if EDOPRO_WINDOWS
 	ygo::Utils::FileDelete(epro::format(EPRO_TEXT("{}.old"), ygo::Utils::GetCorePath()));
+#endif
+#if EDOPRO_MACOS
+	for(const auto& file : RunningFiles())
+		ygo::Utils::FileDelete(epro::format("{}.old", file));
 #endif
 	(void)0;
 }

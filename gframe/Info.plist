@@ -5,13 +5,13 @@
 	<key>CFBundleIconFile</key>
 	<string>edopro.icns</string>
 	<key>CFBundleIdentifier</key>
-	<string>io.github.edo9300.ygoprodll</string>
+	<string>io.github.itsprofoak26-code.edopro-teamplay</string>
 	<key>CFBundleExecutable</key>
 	<string>EDOPro</string>
 	<key>CFBundleName</key>
-	<string>Project Ignis: EDOPro</string>
+	<string>EDOPro Team Play</string>
 	<key>CFBundleDisplayName</key>
-	<string>Project Ignis: EDOPro</string>
+	<string>EDOPro Team Play</string>
 	<key>CFBundleShortVersionString</key>
 	<string>41.0.2</string>
 	<key>CFBundleVersion</key>
