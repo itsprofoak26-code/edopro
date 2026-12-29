@@ -935,7 +935,7 @@ void Game::DrawStackIndicator(epro::wstringview text, const Materials::QuadVerte
 		x0 = (v[2].Pos.X + v[3].Pos.X) / 2.0f;
 		y0 = (v[2].Pos.Y + v[3].Pos.Y) / 2.0f;
 		if(Sides() == 4 && std::abs(v[2].Pos.X - v[3].Pos.X) < 0.1f) // on its side: further in, clear of the phase buttons
-			x0 = x0 * 0.6f + v[0].Pos.X * 0.4f;
+			x0 = v[0].Pos.X;
 	}
 	auto coords = device->getSceneManager()->getSceneCollisionManager()->getScreenCoordinatesFrom3DPosition({ x0, y0, 0 });
 	DrawShadowText(numFont, utext, irr::core::recti(coords.X - dim.Width, coords.Y - dim.Height, coords.X + dim.Width, coords.Y + dim.Height),
