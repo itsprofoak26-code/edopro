@@ -95,7 +95,8 @@ public:
 	// ---- Three and four teams. Teams are counted from 0 in turn order here; the engine's messages and
 	// the ones built here for clients name them 8 to 11 ("raw"), as 2 already means "nobody".
 	int team_count{ 2 };
-	uint8_t first_team{ 0 };                         // the lobby team that is team 0 of this duel
+	uint8_t team_order[4]{ 0, 1, 2, 3 };             // the lobby team of each team of this duel, in turn order
+	uint8_t TeamOfLobby(uint8_t lobby_team) const { return static_cast<uint8_t>(std::find(team_order, team_order + team_count, lobby_team) - team_order); }
 	bool team_is_out[4]{};                           // eliminated
 	bool team_surrendered[4]{};                      // gave up or all left: taken out at the engine's next check
 	struct TeamSurrenderPoint { size_t response; uint8_t team; };
@@ -114,7 +115,7 @@ public:
 	uint8_t ObserverType() const { return IsMulti() ? NETPLAYER_TYPE_OBSERVER_MULTI : NETPLAYER_TYPE_OBSERVER; }
 	// Its prompts are answered by the server: the practice stand-in, or a team that gave up
 	bool IsAutoTeam(int8_t team) { return team >= 0 && (team == PracticeTeam() || team_surrendered[team]); }
-	void SetFirstTeam(uint8_t lobby_team);
+	void SetTeamOrder(const uint8_t* order);
 	void StartMultiDuel();
 	void BeginDuel();
 	void SurrenderTeam(uint8_t team, uint8_t reason);

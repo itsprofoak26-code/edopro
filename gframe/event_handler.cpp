@@ -92,9 +92,30 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
 			case BUTTON_FIRST_TEAM_2:
 			case BUTTON_FIRST_TEAM_3:
 			case BUTTON_FIRST_TEAM_4: {
+				const auto team = static_cast<uint8_t>(id - BUTTON_FIRST_TEAM_1);
+				const auto teams = mainGame->dInfo.team_count;
+				auto& picks = mainGame->team_order_picks;
+				if(team >= teams || picks.size() >= teams)
+					break;
+				const auto it = std::find(picks.begin(), picks.end(), team);
+				if(it == picks.end())
+					picks.push_back(team);
+				else
+					picks.erase(it, picks.end());
+				if(picks.size() + 1 < teams) {
+					mainGame->UpdateTeamOrderButtons();
+					break;
+				}
+				// Only one team left: it goes last
+				for(uint8_t i = 0; i < teams; ++i) {
+					if(std::find(picks.begin(), picks.end(), i) == picks.end()) {
+						picks.push_back(i);
+						break;
+					}
+				}
 				mainGame->HideElement(mainGame->wFTSelect);
 				CTOS_TPResult cstr;
-				cstr.res = static_cast<uint8_t>(id - BUTTON_FIRST_TEAM_1);
+				cstr.res = PackTeamOrder(picks.data(), teams);
 				DuelClient::SendPacketToServer(CTOS_TP_RESULT, cstr);
 				break;
 			}

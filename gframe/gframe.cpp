@@ -35,6 +35,14 @@ ygo::DeckManager* ygo::gdeckManager = nullptr;
 ygo::ClientUpdater* ygo::gClientUpdater = nullptr;
 JWrapper* gJWrapper = nullptr;
 
+#if EDOPRO_WINDOWS
+// Laptops with two graphics chips: ask the NVIDIA and AMD drivers for the fast one
+extern "C" {
+__declspec(dllexport) unsigned long NvOptimusEnablement = 1;
+__declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
+}
+#endif
+
 namespace {
 void CheckArguments(const args_t& args) {
 	if(args[LAUNCH_PARAM::MUTE].enabled) {
@@ -97,6 +105,10 @@ using Game = ygo::Game;
 
 int edopro_main(const args_t& args) {
 	std::puts(EDOPRO_VERSION_STRING_DEBUG);
+#if EDOPRO_WINDOWS
+	// The main loop sleeps 1 ms per frame, which otherwise can take 15 ms and make it miss every other frame
+	timeBeginPeriod(1);
+#endif
 	if(ygo::Utils::IsRunningAsAdmin() && !args[LAUNCH_PARAM::WANTS_TO_RUN_AS_ADMIN].enabled) {
 		constexpr auto err = "Attempted to run the game as " ADMIN_STR ".\n"
 			"You should NEVER have to run the game with elevated priviledges.\n"

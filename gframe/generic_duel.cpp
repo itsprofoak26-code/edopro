@@ -177,6 +177,10 @@ void GenericDuel::Catchup(DuelPlayer* dp) {
 		observers.insert(dp);
 		return;
 	}
+	if(IsMulti()) {
+		auto packed = PackTeamOrder(team_order, team_count);
+		NetServer::SendBufferToPlayer(dp, STOC_TP_RESULT, &packed, 1);
+	}
 	char buf = 1;
 	NetServer::SendPacketToPlayer(dp, STOC_CATCHUP, buf);
 	for(size_t i = 0; i < packets_cache.size(); i++)
@@ -223,7 +227,7 @@ void GenericDuel::JoinGame(DuelPlayer* dp, CTOS_JoinGame* pkt, bool is_creator) 
 			BufferIO::CopyStr(dueler->name, scpe.name, 20);
 			scpe.pos = GetPos(dueler);
 			if(IsMulti()) // the seat it has in the lobby
-				scpe.pos = static_cast<uint8_t>((scpe.pos + first_team * players.home_size) % SeatCount());
+				scpe.pos = static_cast<uint8_t>(team_order[scpe.pos / players.home_size] * players.home_size + scpe.pos % players.home_size);
 			NetServer::SendPacketToPlayer(dp, STOC_HS_PLAYER_ENTER, scpe);
 		});
 		if(swapped)
@@ -659,14 +663,15 @@ void GenericDuel::RematchResult(DuelPlayer* dp, uint8_t rematch) {
 void GenericDuel::TPResult(DuelPlayer* dp, uint8_t tp) {
 	if(dp->state != CTOS_TP_RESULT)
 		return;
-	if(IsMulti() && tp >= team_count)
+	uint8_t order[4]{};
+	if(IsMulti() && !UnpackTeamOrder(tp, order, team_count))
 		return;
 	IteratePlayers([](DuelPlayer* dueler) {
 		dueler->state = 0xff;
 	});
 	duel_stage = DUEL_STAGE_DUELING;
 	if(IsMulti()) {
-		SetFirstTeam(tp);
+		SetTeamOrder(order);
 		BeginDuel();
 		return;
 	}
@@ -688,8 +693,8 @@ void GenericDuel::TPResult(DuelPlayer* dp, uint8_t tp) {
 	dp->state = CTOS_RESPONSE;
 	BeginDuel();
 }
-// Three or four teams: every team rolls a die, and the highest one picks which team goes first; the others
-// follow clockwise. Teams that share the highest roll, and only those, roll again.
+// Three or four teams: every team rolls a die, and the highest one picks the whole turn order, which is
+// also how the teams sit around the board, clockwise. Teams that share the highest roll, and only those, roll again.
 void GenericDuel::StartMultiDuel() {
 	IteratePlayers([](DuelPlayer* dueler) {
 		dueler->state = 0xff;
@@ -719,26 +724,33 @@ void GenericDuel::StartMultiDuel() {
 	ResendToAll();
 	duel_stage = DUEL_STAGE_FIRSTGO;
 	// Any of its duelists may pick; the first answer counts
-	for(auto& dueler : TeamOf(static_cast<uint8_t>((winner + team_count - first_team) % team_count))) {
+	for(auto& dueler : TeamOf(TeamOfLobby(winner))) {
 		NetServer::SendPacketToPlayer(dueler, STOC_SELECT_TP);
 		dueler.player->state = CTOS_TP_RESULT;
 	}
 }
-void GenericDuel::SetFirstTeam(uint8_t lobby_team) {
-	const int shift = (lobby_team + team_count - first_team) % team_count;
+void GenericDuel::SetTeamOrder(const uint8_t* order) {
 	std::vector<std::vector<duelist>> teams;
+	uint8_t moved_to[4]{};
 	for(uint8_t i = 0; i < team_count; ++i)
 		teams.push_back(std::move(TeamOf(i)));
-	for(uint8_t i = 0; i < team_count; ++i)
-		TeamOf(i) = std::move(teams[(i + shift) % team_count]);
+	for(uint8_t i = 0; i < team_count; ++i) {
+		const auto from = TeamOfLobby(order[i]);
+		TeamOf(i) = std::move(teams[from]);
+		moved_to[from] = i;
+	}
 	for(auto& val : match_result) {
 		if(val < team_count)
-			val = static_cast<uint8_t>((val + team_count - shift) % team_count);
+			val = moved_to[val];
 	}
-	first_team = lobby_team;
+	std::copy_n(order, team_count, team_order);
 	IteratePlayers([this](DuelPlayer* dueler) {
 		dueler->type = GetPos(dueler);
 	});
+	// Everybody, observers too, hears of it before the duel starts
+	auto packed = PackTeamOrder(team_order, team_count);
+	NetServer::SendBufferToPlayer(nullptr, STOC_TP_RESULT, &packed, 1);
+	ResendToAll();
 }
 void GenericDuel::BeginDuel() {
 	players.home_iterator = players.home.begin();
@@ -942,7 +954,7 @@ void GenericDuel::BeginDuel() {
 		NetServer::SendBufferToPlayer(nullptr, STOC_GAME_MSG, startbuf, start_size);
 		ResendToTeam(i);
 	}
-	const uint8_t first_lobby_team = IsMulti() ? static_cast<uint8_t>((team_count - first_team) % team_count) : swapped ? 1 : 0;
+	const uint8_t first_lobby_team = IsMulti() ? TeamOfLobby(0) : swapped ? 1 : 0;
 	startbuf[1] = 0x10 | multi_flag | first_lobby_team;
 	NetServer::SendBufferToPlayer(nullptr, STOC_GAME_MSG, startbuf, start_size);
 	for(auto& obs : observers)
@@ -960,7 +972,8 @@ void GenericDuel::BeginDuel() {
 		const size_t names = 3 * team_count * NAME;
 		std::vector<uint8_t> info(2 + names + 1 + team_count);
 		info[0] = MSG_TEAM_INFO;
-		info[2 + names] = IsMulti() ? first_team : swapped ? 1 : 0;
+		const uint8_t two_teams[]{ static_cast<uint8_t>(swapped ? 1 : 0), static_cast<uint8_t>(swapped ? 0 : 1) };
+		info[2 + names] = IsMulti() ? PackTeamOrder(team_order, team_count) : PackTeamOrder(two_teams, 2);
 		for(uint8_t team = 0; team < team_count; ++team) {
 			auto& members = TeamOf(team);
 			const bool empty_team = PracticeTeam() == team;

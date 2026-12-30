@@ -25,28 +25,74 @@ ForceInline void DrawShadowText(irr::gui::CGUITTFont* font, const T& text, const
 									shadowposition.LowerRightCorner.X + padding.LowerRightCorner.X, shadowposition.LowerRightCorner.Y + padding.LowerRightCorner.Y);
 	DrawShadowTextPos(font, text, shadowposition, position, std::forward<Args>(args)...);
 }
+// The edges of a flat shape as triangles, `width` pixels wide, each from `from` to `to` of its length.
+// The driver's own thick lines are far too slow for one per card: with Direct3D 9 each is a D3DXLine, and a
+// few hundred a frame make the graphics driver wait, which took 3 players per team down to 10 FPS.
+void Game::DrawEdges(const irr::video::S3DVertex* quad, float width, irr::video::SColor color, float from, float to) {
+	const auto transform = driver->getTransform(irr::video::ETS_PROJECTION) * driver->getTransform(irr::video::ETS_VIEW) * driver->getTransform(irr::video::ETS_WORLD);
+	const auto screen = driver->getScreenSize();
+	auto Project = [&](const irr::core::vector3df& pos, irr::core::vector2df& out) {
+		irr::f32 t[4];
+		transform.transformVect(t, pos);
+		if(t[3] < 0.001f)
+			return false;
+		out.set(t[0] / t[3] * screen.Width / 2, t[1] / t[3] * screen.Height / 2);
+		return true;
+	};
+	irr::video::S3DVertex vertices[16];
+	irr::u16 indices[24];
+	static constexpr int CORNERS[]{ 0, 1, 3, 2 };
+	int count = 0;
+	for(int edge = 0; edge < 4; ++edge) {
+		const auto& begin = quad[CORNERS[edge]].Pos;
+		const auto side = quad[CORNERS[(edge + 1) % 4]].Pos - begin;
+		if(side.getLengthSQ() < 1e-6f)
+			continue;
+		auto along = side;
+		along.normalize();
+		const irr::core::vector3df across(-along.Y, along.X, 0);
+		// How long a step across the line is on the screen
+		const auto middle = begin + side * 0.5f;
+		irr::core::vector2df p1, p2;
+		if(!Project(middle, p1) || !Project(middle + across * 0.1f, p2))
+			continue;
+		const float half = std::min(0.1f, 0.1f * width / 2 / std::max(0.01f, p1.getDistanceFrom(p2)));
+		const auto start = begin + side * from - along * half, end = begin + side * to + along * half;
+		const irr::core::vector3df corners[]{ start - across * half, end - across * half, start + across * half, end + across * half };
+		for(int i = 0; i < 4; ++i)
+			vertices[4 * count + i] = irr::video::S3DVertex(corners[i], quad[0].Normal, 0xffffffff, {});
+		for(int i = 0; i < 6; ++i)
+			indices[6 * count + i] = static_cast<irr::u16>(4 * count + matManager.iRectangle[i]);
+		++count;
+	}
+	if(!count)
+		return;
+	auto material = matManager.mSelField;
+	material.AmbientColor = 0xff000000 | color.color;
+	material.DiffuseColor = color.getAlpha() << 24;
+	material.BackfaceCulling = false;
+	material.ZBuffer = irr::video::ECFN_DISABLED;
+	driver->setMaterial(material);
+	driver->drawVertexPrimitiveList(vertices, 4 * count, indices, 2 * count);
+}
 void Game::DrawSelectionLine(const Materials::QuadVertex vec, bool strip, int width, irr::video::SColor color) {
+	if(!strip) {
+		DrawEdges(vec, static_cast<float>(width), color);
+		return;
+	}
 	driver->setMaterial(matManager.mOutLine);
-	if(strip && !gGameConfig->dotted_lines) {
+	if(!gGameConfig->dotted_lines) {
 		int pattern = linePatternD3D - 14;
 		bool swap = false;
 		if(linePatternD3D < 15) {
 			pattern += 15;
 			swap = true;
 		}
-		auto drawLine = [&](const auto& pos1, const auto& pos2) -> void {
-			if(swap)
-				driver->draw3DLineW(pos1 + (pos2 - pos1) * (pattern) / 15.0, pos2, color, width);
-			else
-				driver->draw3DLineW(pos1, pos1 + (pos2 - pos1) * (pattern) / 15.0, color, width);
-		};
-		drawLine(vec[0].Pos, vec[1].Pos);
-		drawLine(vec[1].Pos, vec[3].Pos);
-		drawLine(vec[3].Pos, vec[2].Pos);
-		drawLine(vec[2].Pos, vec[0].Pos);
+		const float part = pattern / 15.0f;
+		DrawEdges(vec, static_cast<float>(width), color, swap ? part : 0.0f, swap ? 1.0f : part);
 	} else {
 		const std::array<irr::core::vector3df, 4> pos{ vec[0].Pos, vec[1].Pos, vec[3].Pos, vec[2].Pos };
-		driver->draw3DShapeW(pos.data(), static_cast<irr::u32>(pos.size()), color, width, strip ? linePatternGL : 0xffff);
+		driver->draw3DShapeW(pos.data(), static_cast<irr::u32>(pos.size()), color, width, linePatternGL);
 	}
 }
 // Every zone in the mask (see ClientField::selectable_field) that is on the board
@@ -75,9 +121,7 @@ void Game::DrawMultiBoard() {
 		zone_material.DiffuseColor = alpha << 24;
 		driver->setMaterial(zone_material);
 		driver->drawVertexPrimitiveList(zone, 4, matManager.iRectangle, 2);
-		const irr::core::vector3df outline[]{ zone[0].Pos, zone[1].Pos, zone[3].Pos, zone[2].Pos };
-		driver->setMaterial(matManager.mOutLine);
-		driver->draw3DShapeW(outline, 4, SideColor(side, 0xd0), 1, 0xffff);
+		DrawEdges(zone, 1.0f, SideColor(side, 0xd0));
 	};
 	for(int side = 0; side < Sides(); ++side) {
 		for(int i = 0; i < 5; ++i) {
@@ -163,7 +207,7 @@ void Game::DrawTeamPanels() {
 		}
 	}
 }
-// The roll for who picks the first team: a row per lobby team with its die
+// The roll for who picks the turn order: a row per lobby team with its die
 void Game::DrawDice() {
 	const auto teams = dInfo.team_count;
 	if(!dInfo.IsMulti() || dInfo.isStarted || dice.rounds.empty() || dice.round >= dice.rounds.size())
@@ -173,9 +217,9 @@ void Game::DrawDice() {
 	const auto panel = Resize(X1, Y, X2, Y + 40 + ROW * teams);
 	driver->draw2DRectangle(irr::video::SColor(0xe0101018), panel);
 	driver->draw2DRectangleOutline(panel, irr::video::SColor(0xffc0c0c0));
-	std::wstring title = dice.round ? L"Tie for the highest roll: roll again" : L"The highest roll picks who goes first";
+	std::wstring title = dice.round ? L"Tie for the highest roll: roll again" : L"The highest roll picks the turn order";
 	if(dice.winner >= 0)
-		title = epro::format(L"{} picks who goes first", LobbyTeamName(dice.winner));
+		title = epro::format(L"{} picks the turn order", LobbyTeamName(dice.winner));
 	textFont->drawustring(title, Resize(X1, Y + 6, X2, Y + 32), 0xffffffff, true, true, &panel);
 	for(int team = 0; team < teams; ++team) {
 		const int y = Y + 36 + ROW * team;

@@ -1865,6 +1865,11 @@ void Game::PopulateSettingsWindow() {
 					selected_driver = idx;
 			}
 			gSettings.cbVideoDriver->setSelected(selected_driver);
+			// What is really in use, to find out why it is slow on somebody's computer
+			const auto vendor = driver->getVendorInfo();
+			const auto in_use = epro::format(L"In use: {} ({})", driver->getName(), BufferIO::DecodeUTF8({ vendor.data(), vendor.size() }));
+			gSettings.stVideoDriver->setToolTipText(in_use.data());
+			gSettings.cbVideoDriver->setToolTipText(in_use.data());
 			IncrementXorY();
 		}
 	}
@@ -3173,7 +3178,8 @@ bool Game::VerticalPhaseButtons() const {
 void Game::SetMultiSides(uint8_t team_count) {
 	dInfo.team_count = (team_count == 3 || team_count == 4) ? team_count : 2;
 	dInfo.my_team = 0;
-	dInfo.first_team = 0;
+	for(uint8_t i = 0; i < DuelInfo::MAX_TEAMS; ++i)
+		dInfo.team_order[i] = i;
 	dInfo.turn_team = 0xff;
 	for(int i = 0; i < DuelInfo::MAX_TEAMS; ++i) {
 		dInfo.battle_token[i] = false;
@@ -3355,21 +3361,33 @@ std::wstring Game::LobbyTeamName(int lobby_team) const {
 	const bool own = !dInfo.IsObserver() && dInfo.player_type / std::max(dInfo.team1, 1) == lobby_team;
 	return epro::format(own ? L"Team {} (you)" : L"Team {}", lobby_team + 1);
 }
-// "Go first" or "Go second"; with three or four teams, which team goes first
+// "Go first" or "Go second"; with three or four teams, the whole turn order, one team after the other
 void Game::ShowFirstTeamSelect() {
 	const bool multi = dInfo.IsMulti();
 	btnFirst->setVisible(!multi);
 	btnSecond->setVisible(!multi);
 	for(int i = 0; i < DuelInfo::MAX_TEAMS; ++i) {
 		btnFirstTeam[i]->setVisible(multi && i < dInfo.team_count);
-		btnFirstTeam[i]->setText(epro::format(L"{} goes first", LobbyTeamName(i)).data());
 	}
+	team_order_picks.clear();
+	wFTSelect->setText(multi ? L"Click the teams in turn order" : L"");
+	if(multi)
+		UpdateTeamOrderButtons();
 	if(multi) {
 		const int top = 160 + 40 * dInfo.team_count; // below the dice
 		wFTSelect->setRelativePosition(ResizeWin(503, top, 823, top + 35 + 30 * dInfo.team_count));
 	} else
 		wFTSelect->setRelativePosition(ResizeWin(550, 240, 780, 340));
 	PopupElement(wFTSelect);
+}
+// Teams already picked show their place; clicking one again takes it and the later ones back
+void Game::UpdateTeamOrderButtons() {
+	static constexpr const wchar_t* PLACES[]{ L"first", L"second", L"third", L"fourth" };
+	for(int i = 0; i < dInfo.team_count; ++i) {
+		const auto it = std::find(team_order_picks.begin(), team_order_picks.end(), i);
+		const auto place = it - team_order_picks.begin();
+		btnFirstTeam[i]->setText(epro::format(it == team_order_picks.end() ? L"{} goes {}" : L"[ {} goes {} ]", LobbyTeamName(i), PLACES[place]).data());
+	}
 }
 void Game::ResizePhaseButtons() {
 	// With four teams a hand and a Deck are where the hint usually is: a thin line above them

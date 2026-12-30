@@ -440,13 +440,15 @@ void DuelClient::HandleSTOCPacketLanAsync(const std::vector<uint8_t>& data) {
 		if(len > 2 && pdata[0] == MSG_TEAM_INFO) {
 			// Team play: which duelist of our team we are, and every duelist's name
 			std::lock_guard<epro::mutex> lock(mainGame->gMutex);
-			// Layout: index, 3 x name[20] per core team, lobby team that is core team 0, duelists per core team
+			// Layout: index, 3 x name[20] per core team, turn order (PackTeamOrder), duelists per core team
 			constexpr size_t NAME = 20 * sizeof(uint16_t);
 			auto& info = mainGame->dInfo;
 			const uint32_t teams = info.team_count;
 			const size_t names = 3 * teams * NAME;
 			if(len >= 2 + names + 1 + teams) {
-				info.first_team = pdata[2 + names] % teams;
+				uint8_t order[DuelInfo::MAX_TEAMS]{};
+				if(UnpackTeamOrder(pdata[2 + names], order, static_cast<int>(teams)))
+					std::copy_n(order, teams, info.team_order);
 				for(uint32_t team = 0; team < teams; ++team) {
 					info.team_sizes[team] = pdata[2 + names + 1 + team];
 					info.team_actor[team] = 0xff;
@@ -783,7 +785,7 @@ void DuelClient::HandleSTOCPacketLanAsync(const std::vector<uint8_t>& data) {
 			mainGame->WaitFrameSignal(round + 1 < rounds ? 70 : 30, lock);
 		}
 		dice.winner = pdata[2 + rounds * teams] % teams;
-		mainGame->AddLog(epro::format(L"{} picks who goes first", mainGame->LobbyTeamName(dice.winner)));
+		mainGame->AddLog(epro::format(L"{} picks the turn order", mainGame->LobbyTeamName(dice.winner)));
 		break;
 	}
 	case STOC_HAND_RESULT: {
@@ -800,6 +802,17 @@ void DuelClient::HandleSTOCPacketLanAsync(const std::vector<uint8_t>& data) {
 		break;
 	}
 	case STOC_TP_RESULT: {
+		// Three or four teams: the turn order that was picked
+		std::lock_guard<epro::mutex> lock(mainGame->gMutex);
+		auto& info = mainGame->dInfo;
+		uint8_t order[DuelInfo::MAX_TEAMS]{};
+		if(len < 1 || !info.IsMulti() || !UnpackTeamOrder(pdata[0], order, info.team_count))
+			break;
+		std::copy_n(order, info.team_count, info.team_order);
+		std::wstring text = L"Turn order:";
+		for(int i = 0; i < info.team_count; ++i)
+			text += epro::format(i ? L", {}" : L" {}", mainGame->LobbyTeamName(order[i]));
+		mainGame->AddLog(text);
 		break;
 	}
 	case STOC_CHANGE_SIDE: {
@@ -1910,10 +1923,8 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
 				info.team_out[side] = false;
 			}
 			if(!info.isReplay) {
-				// Which lobby team is core team 0; observers look on from the first lobby team's side
+				// The turn order came with STOC_TP_RESULT; observers look on from the first lobby team's side
 				const int size = std::max(info.team1, 1);
-				const int lobby_team = info.IsObserver() ? 0 : info.player_type / size;
-				info.first_team = static_cast<uint8_t>((lobby_team + info.team_count - info.my_team) % info.team_count);
 				auto names = info.selfnames;
 				names.insert(names.end(), info.opponames.begin(), info.opponames.end());
 				for(uint8_t team = 0; team < info.team_count; ++team) {

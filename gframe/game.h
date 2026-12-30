@@ -94,12 +94,12 @@ struct DuelInfo {
 	// Three or four teams (Team Play only): every other duel has two
 	uint8_t team_count{ 2 };
 	uint8_t my_team{ 0 };                   // three or four teams: core team shown at the bottom
-	uint8_t first_team{ 0 };                // lobby team that is core team 0
+	uint8_t team_order[MAX_TEAMS]{ 0, 1, 2, 3 }; // lobby team (from 0) of each core team, which is the turn order
 	uint8_t turn_team{ 0xff };              // three or four teams: core team whose turn it is
 	bool battle_token[MAX_TEAMS]{};         // three or four teams, per side: safe from direct attacks
 	bool team_out[MAX_TEAMS]{};             // three or four teams, per side: out of the duel
 	bool IsMulti() const { return team_count > 2; }
-	int LobbyTeam(uint8_t core_team) const { return (core_team + first_team) % team_count + 1; }
+	int LobbyTeam(uint8_t core_team) const { return team_order[core_team % MAX_TEAMS] + 1; }
 	// An observer's seat number, which must not be one a duelist can have
 	uint8_t ObserverType() const { return IsMulti() ? 0xf : 7; }
 	bool IsObserver() const { return player_type >= ObserverType(); }
@@ -442,7 +442,8 @@ struct game_field_elements {
 	irr::gui::IGUIWindow* wFTSelect;
 	irr::gui::IGUIButton* btnFirst;
 	irr::gui::IGUIButton* btnSecond;
-	irr::gui::IGUIButton* btnFirstTeam[DuelInfo::MAX_TEAMS]; // three or four teams: which one goes first
+	irr::gui::IGUIButton* btnFirstTeam[DuelInfo::MAX_TEAMS]; // three or four teams: who goes first, second, ...
+	std::vector<uint8_t> team_order_picks; // lobby teams picked so far
 	//message
 	irr::gui::IGUIWindow* wMessage;
 	irr::gui::IGUIStaticText* stMessage;
@@ -563,6 +564,7 @@ public:
 	void RefreshAiDecks();
 	void RefreshReplay();
 	void RefreshSingleplay();
+	void DrawEdges(const irr::video::S3DVertex* quad, float width, irr::video::SColor color, float from = 0.0f, float to = 1.0f);
 	void DrawSelectionLine(const Materials::QuadVertex vec, bool strip, int width, irr::video::SColor color);
 	void DrawBackGround();
 	void DrawLinkedZones(ClientCard* pcard);
@@ -630,6 +632,7 @@ public:
 	} dice;
 	std::wstring LobbyTeamName(int lobby_team) const;
 	void ShowFirstTeamSelect();
+	void UpdateTeamOrderButtons();
 	void DrawDice();
 	irr::core::recti PhaseButtonArea() const;
 	int Sides() const { return dInfo.team_count; }

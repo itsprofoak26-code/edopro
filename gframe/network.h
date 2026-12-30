@@ -77,6 +77,23 @@ struct CTOS_HandResult {
 struct CTOS_TPResult {
 	uint8_t res;
 };
+// Three or four teams: CTOS_TP_RESULT and STOC_TP_RESULT carry the whole turn order in that byte, two bits
+// for the lobby team of each place, the first place lowest
+inline uint8_t PackTeamOrder(const uint8_t* order, int teams) {
+	int packed = 0;
+	for(int i = 0; i < teams; ++i)
+		packed |= order[i] << (2 * i);
+	return static_cast<uint8_t>(packed);
+}
+// False if it does not name every team once
+inline bool UnpackTeamOrder(uint8_t packed, uint8_t* order, int teams) {
+	int seen = 0;
+	for(int i = 0; i < teams; ++i) {
+		order[i] = (packed >> (2 * i)) & 3;
+		seen |= 1 << order[i];
+	}
+	return seen == (1 << teams) - 1 && (packed >> (2 * teams)) == 0;
+}
 struct CTOS_PlayerInfo {
 	uint16_t name[20];
 };
@@ -334,7 +351,7 @@ public:
 
 #define STOC_NEW_REPLAY			0x30
 // Three or four teams, before the duel: team count, number of rounds, then per round what every lobby team
-// rolled (0: not rolling), then the lobby team that picks who goes first
+// rolled (0: not rolling), then the lobby team that picks the turn order
 #define STOC_TEAM_DICE			0x31
 
 #define PLAYERCHANGE_OBSERVE	0x8
