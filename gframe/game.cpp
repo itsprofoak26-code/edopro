@@ -2009,6 +2009,7 @@ bool Game::MainLoop() {
 	bool was_connected = false;
 	bool update_prompted = false;
 	bool update_checked = false;
+	bool update_blocked_shown = false;
 #if (IRRLICHT_VERSION_MAJOR==1 && IRRLICHT_VERSION_MINOR==9)
 	if(auto driver_type = driver->getDriverType(); driver_type == irr::video::EDT_OGLES1 || driver_type == irr::video::EDT_OGLES2) {
 		auto SetClamp = [](irr::video::SMaterialLayer layer[irr::video::MATERIAL_MAX_TEXTURES]) {
@@ -2306,12 +2307,22 @@ bool Game::MainLoop() {
 			if(gClientUpdater->UpdateFailed()) {
 				update_checked = true;
 				HideElement(updateWindow);
+				ShowElement(wMainMenu);
 				stMessage->setText(gDataManager->GetSysString(1467).data());
 				PopupElement(wMessage);
 			} else {
 				update_checked = true;
 				gClientUpdater->StartUnzipper(Game::UpdateUnzipBar, mainGame);
 			}
+		}
+		if(!update_blocked_shown && gClientUpdater->UpdateBlocked()) {
+			update_blocked_shown = true;
+			std::lock_guard<epro::mutex> lock(gMutex);
+			HideElement(updateWindow);
+			ShowElement(wMainMenu);
+			stMessage->setText(L"The update could not start. Your antivirus may have blocked it.\n"
+							   L"You still have the old version. See \"The game is missing or won't start\" on the download page.");
+			PopupElement(wMessage);
 		}
 #if EDOPRO_MACOS
 		// Vsync is a lost cause on MacOS, emulate it by hadrcoding to 60 fps

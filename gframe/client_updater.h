@@ -35,6 +35,10 @@ public:
 	bool UpdateFailed() {
 		return failed;
 	}
+	// The new files were taken away or could not be started (security software): the old version is back
+	bool UpdateBlocked() {
+		return blocked;
+	}
 private:
 	class FileLock {
 #if EDOPRO_ANDROID
@@ -68,6 +72,7 @@ private:
 	std::atomic<bool> has_update{ false };
 	std::atomic<bool> downloaded{ false };
 	std::atomic<bool> failed{ false };
+	std::atomic<bool> blocked{ false };
 	std::atomic<bool> downloading{ false };
 	std::string update_url{ UPDATE_URL };
 };
@@ -82,6 +87,7 @@ public:
 	static constexpr bool HasUpdate() { return false; }
 	static constexpr bool UpdateDownloaded() { return false; }
 	static constexpr bool UpdateFailed() { return true; }
+	static constexpr bool UpdateBlocked() { return false; }
 };
 #endif
 

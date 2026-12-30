@@ -106,6 +106,18 @@ static CURLcode curlPerform(const char* url, void* payload, void* payload2 = nul
 
 namespace ygo {
 
+#if EDOPRO_WINDOWS
+// Puts a file of the running version back in place of the new one, if it was moved away
+static void RestoreOld(const epro::path_string& file) {
+	const auto old = epro::format(EPRO_TEXT("{}.old"), file);
+	if(!Utils::FileExists(old))
+		return;
+	if(Utils::FileExists(file))
+		Utils::FileDelete(file);
+	Utils::FileMove(old, file);
+}
+#endif
+
 #if EDOPRO_MACOS
 // macOS kills a program whose files are written over while it runs: they are moved away first
 static std::array<epro::path_string, 2> RunningFiles() {
@@ -162,10 +174,14 @@ void ClientUpdater::Unzip(void* payload, unzip_callback callback) {
 		ygo::Utils::UnzipArchive(name, callback, &cbpayload);
 	}
 #if EDOPRO_WINDOWS
-	if(!Utils::FileExists(corepath)) {
-		Utils::FileMove(epro::format(EPRO_TEXT("{}.old"), corepath), corepath);
-	}
-#endif
+	// Every update brings both files. Security software may take one away while it is written,
+	// or not let it start: then Reboot returns, and the version that runs now is put back.
+	if(Utils::FileExists(path) && Utils::FileExists(corepath))
+		Utils::Reboot();
+	RestoreOld(path);
+	RestoreOld(corepath);
+	blocked = true;
+#else
 #if EDOPRO_MACOS
 	for(const auto& file : running) {
 		if(!Utils::FileExists(file))
@@ -174,6 +190,7 @@ void ClientUpdater::Unzip(void* payload, unzip_callback callback) {
 	}
 #endif
 	Utils::Reboot();
+#endif
 }
 
 #if EDOPRO_ANDROID
