@@ -181,9 +181,17 @@ bool NetServer::StartBroadcast() {
 	event_add(broadcast_ev, nullptr);
 	return true;
 }
+// The duel belongs to the server's thread: ending it from another one, while a player leaves, would
+// close it twice at the same time
+static thread_local bool on_server_thread = false;
 void NetServer::StopServer() {
 	if(!net_evbase)
 		return;
+	if(!on_server_thread) {
+		timeval now{ 0,1 };
+		event_base_once(net_evbase, -1, EV_TIMEOUT, [](evutil_socket_t, short, void*) { StopServer(); }, nullptr, &now);
+		return;
+	}
 	if(duel_mode)
 		duel_mode->EndDuel();
 	timeval time{ 0,1 };
@@ -266,6 +274,7 @@ void NetServer::ServerEchoEvent(bufferevent* bev, short events, [[maybe_unused]]
 }
 int NetServer::ServerThread() {
 	Utils::SetThreadName("GameServer");
+	on_server_thread = true;
 	event_base_dispatch(net_evbase);
 	for(auto bit = users.begin(); bit != users.end(); ++bit) {
 		bufferevent_disable(bit->first, EV_READ);
@@ -387,6 +396,7 @@ void NetServer::HandleCTOSPacket(DuelPlayer* dp, uint8_t* data, uint32_t len) {
 			pkt.info.team_count = 0;
 		else
 			pkt.info.team2 = pkt.info.team1;
+		pkt.info.undo_ask = teamplay_room && pkt.info.undo_ask == 1;
 		duel_mode = new GenericDuel(pkt.info.team1, pkt.info.team2, !!(pkt.info.duel_flag_low & DUEL_RELAY), pkt.info.best_of, pkt.info.team_count);
 		duel_mode->etimer = event_new(net_evbase, 0, EV_TIMEOUT | EV_PERSIST, GenericDuel::GenericTimer, duel_mode);
 		timeval timeout = { 1, 0 };

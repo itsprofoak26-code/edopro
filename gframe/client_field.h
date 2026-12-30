@@ -94,8 +94,12 @@ public:
 	// Team play: restrictions binding one duelist ("you cannot Special Summon this turn..."), counted
 	// by [local team][duelist]: { is a restriction (else: only its text), card code, text }
 	std::array<std::map<std::tuple<bool, uint32_t, uint64_t>, int>, 3> team_locks[MAX_SIDES];
+	// Team play: what a whole team is subject to: card, kind (field::announce_conditions), text
+	std::set<std::tuple<uint32_t, uint8_t, uint64_t>> side_conditions[MAX_SIDES];
 	bool IsTeamLocked(const ClientCard* pcard) const;
 	std::wstring TeamLockText(const ClientCard* pcard) const;
+	std::wstring TeamLockText(uint8_t side, uint8_t duelist) const;
+	std::wstring SideInfoText(uint8_t side) const;
 	bool grave_act[MAX_SIDES];
 	bool remove_act[MAX_SIDES];
 	bool deck_act[MAX_SIDES];

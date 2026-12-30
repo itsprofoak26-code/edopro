@@ -75,6 +75,8 @@ void ClientField::Clear() {
 		extra_p_count[i] = 0;
 		player_desc_hints[i].clear();
 	}
+	for(auto& conditions : side_conditions)
+		conditions.clear();
 	for(auto& team : team_locks)
 		for(auto& locks : team)
 			locks.clear();
@@ -175,7 +177,8 @@ void ClientField::RemoveTeam(uint8_t side) {
 		ForgetCard(pcard);
 		delete pcard;
 	};
-	for(auto* pile : { &deck[side], &hand[side], &grave[side], &remove[side], &extra[side] }) {
+	// Its Graveyard and banished cards stay: the other teams can still use them
+	for(auto* pile : { &deck[side], &hand[side], &extra[side] }) {
 		for(auto* pcard : *pile)
 			forget(pcard);
 		pile->clear();
@@ -184,6 +187,7 @@ void ClientField::RemoveTeam(uint8_t side) {
 		forget(std::exchange(skills[side], nullptr));
 	extra_p_count[side] = 0;
 	player_desc_hints[side].clear();
+	side_conditions[side].clear();
 	for(auto& locks : team_locks[side])
 		locks.clear();
 }
@@ -766,6 +770,7 @@ void ClientField::ReplaySwap() {
 		info.time_player = static_cast<uint8_t>(turned(info.time_player));
 	turn(player_desc_hints);
 	turn(team_locks);
+	turn(side_conditions);
 	for(auto& chit : chains) {
 		chit.controler = static_cast<uint8_t>(turned(chit.controler));
 		chit.UpdateDrawCoordinates();
@@ -1504,7 +1509,7 @@ void ChainInfo::UpdateDrawCoordinates() {
 }
 // Team play: does the card belong to a duelist who is under a restriction?
 bool ClientField::IsTeamLocked(const ClientCard* pcard) const {
-	if(!IsTeamPlay() || !pcard || pcard->controler > 1 || pcard->duelist > 2
+	if(!IsTeamPlay() || !pcard || pcard->controler >= MAX_SIDES || pcard->duelist > 2
 	   || !(pcard->location & (LOCATION_HAND | LOCATION_MZONE | LOCATION_EXTRA)))
 		return false;
 	// An opponent's face-down monster doesn't reveal whose it is
@@ -1518,16 +1523,19 @@ bool ClientField::IsTeamLocked(const ClientCard* pcard) const {
 }
 // The restrictions on that duelist, one per line: their text if the card gives one, else the card's name
 std::wstring ClientField::TeamLockText(const ClientCard* pcard) const {
+	return IsTeamLocked(pcard) ? TeamLockText(pcard->controler, pcard->duelist) : std::wstring();
+}
+std::wstring ClientField::TeamLockText(uint8_t side, uint8_t duelist) const {
 	std::wstring text;
-	if(!IsTeamLocked(pcard))
-		return text;
-	const auto& locks = team_locks[pcard->controler][pcard->duelist];
+	const auto& locks = team_locks[side][duelist];
 	std::set<uint32_t> cards;
 	for(const auto& lock : locks) {
 		if(std::get<0>(lock.first))
 			cards.insert(std::get<1>(lock.first));
 	}
-	text = epro::format(L"\nLocked: {}", TeamPlayerName(pcard->controler, pcard->duelist));
+	if(cards.empty())
+		return text;
+	text = epro::format(L"\nLocked: {}", TeamPlayerName(side, duelist));
 	for(const auto code : cards) {
 		const std::wstring name(gDataManager->GetName(code));
 		std::set<std::wstring> lines;
@@ -1541,6 +1549,68 @@ std::wstring ClientField::TeamLockText(const ClientCard* pcard) const {
 			text.append(epro::format(L"\n- {}: {}", name, line));
 	}
 	return text;
+}
+
+// Shown when the mouse is over a team's name: its attack on the board and everything it is subject to
+std::wstring ClientField::SideInfoText(uint8_t side) const {
+	std::wstring text;
+	int64_t attack = 0;
+	int attackers = 0;
+	for(const auto* pcard : mzone[side]) {
+		if(!pcard || !(pcard->position & POS_FACEUP_ATTACK))
+			continue;
+		++attackers;
+		attack += std::max(0, pcard->attack);
+	}
+	text = epro::format(L"\nTotal ATK: {} ({} in Attack Position)", attack, attackers);
+	if(!IsTeamPlay()) {
+		for(const auto& hint : player_desc_hints[side])
+			text.append(epro::format(L"\n*{}", gDataManager->GetDesc(hint.first, mainGame->dInfo.compat_mode)));
+		return text;
+	}
+	// In the order of field::announce_conditions
+	static constexpr const wchar_t* KINDS[] = { L"", L"Special Summons", L"Normal Summons", L"Setting monsters", L"Flip Summons", L"Setting Spells/Traps",
+		L"activating cards and effects", L"drawing", L"adding cards to the hand", L"banishing", L"attacks", L"Battle Phase", L"Main Phase 2",
+		L"Draw Phase", L"Main Phase 1", L"next turn", L"effect damage", L"battle damage", L"cards sent to the Graveyard", L"number of Special Summons",
+		L"hand size limit", L"Tributing", L"activating effects of some cards", L"card effects", L"gaining LP" };
+	std::set<std::wstring> lines;
+	std::wstring single;
+	for(uint8_t duelist = 0; duelist < 3; ++duelist)
+		single.append(TeamLockText(side, duelist));
+	for(const auto& hint : player_desc_hints[side])
+		lines.emplace(gDataManager->GetDesc(hint.first, mainGame->dInfo.compat_mode));
+	std::wstring whole;
+	for(const auto& line : lines) {
+		if(single.find(line) == std::wstring::npos)
+			whole.append(epro::format(L"\n- {}", line));
+	}
+	std::set<std::wstring> conditions;
+	for(const auto& condition : side_conditions[side]) {
+		const std::wstring name(gDataManager->GetName(std::get<0>(condition)));
+		const auto kind = std::get<1>(condition) & 0x7f;
+		const bool in_part = (std::get<1>(condition) & 0x80) != 0;
+		if(kind == 0 || kind >= static_cast<int>(sizeofarr(KINDS)))
+			continue;
+		const wchar_t* how = L"not possible";
+		if(kind == 11 || kind == 12 || kind == 13 || kind == 14 || kind == 15)
+			how = L"skipped";
+		else if(kind == 18)
+			how = L"go somewhere else instead";
+		else if(kind == 19)
+			how = L"limited";
+		else if(kind == 23)
+			how = L"negated";
+		else if(kind == 16 || kind == 17 || kind == 20 || kind == 24)
+			how = L"changed";
+		conditions.insert(epro::format(L"\n- {}: {} {}{}", name, KINDS[kind], how, in_part ? L" (for some cards)" : L""));
+	}
+	for(const auto& condition : conditions)
+		whole.append(condition);
+	if(whole.empty() && single.empty())
+		text.append(L"\nNo restrictions");
+	else if(!whole.empty())
+		text.append(L"\nIn effect:").append(whole);
+	return text.append(single);
 }
 
 }

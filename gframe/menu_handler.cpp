@@ -970,6 +970,7 @@ bool MenuHandler::OnEvent(const irr::SEvent& event) {
 			case COMBOBOX_HOST_MODE: {
 				// Three or four teams are all of the first number's size
 				mainGame->ebTeam2->setEnabled(!Game::IsMultiMode(mainGame->cbHostMode->getSelected()));
+				mainGame->chkUndoAsk->setVisible(mainGame->cbHostMode->getSelected() == Game::HOST_MODE_TEAM_PLAY || Game::IsMultiMode(mainGame->cbHostMode->getSelected()));
 				break;
 			}
 			case COMBOBOX_DUEL_RULE: {

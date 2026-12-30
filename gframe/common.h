@@ -17,5 +17,6 @@
 #define TEAM_UNDO_ACCEPTED 3 // to everyone, before the duel is rewound
 #define TEAM_UNDO_RESET    4 // to everyone: clear the field; the rewound duel follows as a catch-up
 #define TEAM_UNDO_NOTHING  5 // to the requester: nothing to undo this turn
+#define TEAM_UNDO_DONE     6 // to everyone, after the rewind: who took back an action
 
 #endif //COMMON_H

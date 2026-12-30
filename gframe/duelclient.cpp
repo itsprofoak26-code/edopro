@@ -258,6 +258,7 @@ catch(...) { what = def; }
 			}
 #undef TOI
 			cscg.info.team_count = 2;
+			cscg.info.undo_ask = mainGame->chkUndoAsk->isChecked();
 			if(Game::IsMultiMode(mainGame->cbHostMode->getSelected())) {
 				cscg.info.team_count = mainGame->cbHostMode->getSelected() == Game::HOST_MODE_FOUR_WAY ? 4 : 3;
 				cscg.info.team2 = cscg.info.team1;
@@ -545,6 +546,9 @@ void DuelClient::HandleSTOCPacketLanAsync(const std::vector<uint8_t>& data) {
 				mainGame->dField.Clear();
 				mainGame->lstLog->clear();
 				mainGame->logParam.clear();
+				break;
+			case TEAM_UNDO_DONE:
+				mainGame->AddLog(epro::format(L"{} took back their last action", who));
 				break;
 			case TEAM_UNDO_NOTHING:
 				mainGame->stHintMsg->setText(L"Nothing to undo this turn");
@@ -939,6 +943,8 @@ void DuelClient::HandleSTOCPacketLanAsync(const std::vector<uint8_t>& data) {
 				sizes += epro::format(L" vs {}", pkt.info.team1);
 			str.append(epro::format(L"Team Play {}\n", sizes));
 		}
+		if((pkt.info.duel_flag_high & (DUEL_TEAM_PLAY >> 32)) && !(pkt.info.duel_flag_low & DUEL_RELAY) && !mainGame->dInfo.team_practice)
+			str.append(pkt.info.undo_ask == 1 ? L"Undo: the opponents have to agree\n" : L"Undo: without asking the opponents\n");
 		if(pkt.info.time_limit) {
 			str.append(epro::format(L"{}{}\n", gDataManager->GetSysString(1237), pkt.info.time_limit));
 		}
@@ -3231,6 +3237,12 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
 		mainGame->dInfo.team_turn_mine = turn_player == 0;
 		if(mainGame->dInfo.duel_params & DUEL_TEAM_PLAY)
 			mainGame->UpdateHandViewButton();
+		// "Chain off" was for somebody else's turn: back to normal when the own turn begins
+		if(turn_player == 0 && !mainGame->dInfo.isReplay && !mainGame->dInfo.isCatchingUp && !mainGame->dInfo.IsObserver() && mainGame->btnChainIgnore->isPressed()) {
+			mainGame->ignore_chain = false;
+			mainGame->btnChainIgnore->setPressed(false);
+			mainGame->btnChainIgnore->setSubElement(false);
+		}
 		if(!mainGame->dInfo.isReplay && !mainGame->dInfo.isSingleMode && mainGame->dInfo.player_type < (mainGame->dInfo.team1 + mainGame->dInfo.team2) && !mainGame->dInfo.team_out[0]) {
 			mainGame->btnLeaveGame->setText(gDataManager->GetSysString(1351).data());
 			mainGame->btnLeaveGame->setVisible(true);
@@ -4353,10 +4365,23 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
 		const auto player = mainGame->LocalPlayer(BufferIO::Read<uint8_t>(pbuf));
 		const auto duelist = BufferIO::Read<uint8_t>(pbuf);
 		const bool add = BufferIO::Read<uint8_t>(pbuf) != 0;
-		const bool restriction = BufferIO::Read<uint8_t>(pbuf) != 0;
+		const auto kind = BufferIO::Read<uint8_t>(pbuf);
+		const bool restriction = kind != 0;
 		const auto code = BufferIO::Read<uint32_t>(pbuf);
 		const auto desc = BufferIO::Read<uint64_t>(pbuf);
-		if(player >= mainGame->Sides() || duelist > 2)
+		if(player >= mainGame->Sides())
+			return true;
+		if(duelist == 0xff) {
+			// About the whole team, see field::announce_conditions
+			auto lock = LockIf();
+			auto& conditions = mainGame->dField.side_conditions[player];
+			if(add)
+				conditions.emplace(code, kind, desc);
+			else
+				conditions.erase(std::make_tuple(code, kind, desc));
+			return true;
+		}
+		if(duelist > 2)
 			return true;
 		auto lock = LockIf();
 		auto& locks = mainGame->dField.team_locks[player][duelist];
@@ -4422,10 +4447,11 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
 				loc.controler = mainGame->LocalPlayer(loc.controler);
 				if(loc.location & LOCATION_OVERLAY) {
 					auto olcard = mainGame->dField.GetCard(loc.controler, (loc.location & (~LOCATION_OVERLAY)) & 0xff, loc.sequence);
-					pcard = olcard->overlayed[loc.position];
+					pcard = (olcard && loc.position < olcard->overlayed.size()) ? olcard->overlayed[loc.position] : nullptr;
 				} else
 					pcard = mainGame->dField.GetCard(loc.controler, loc.location, loc.sequence);
 			}
+			cards.erase(std::remove(cards.begin(), cards.end(), nullptr), cards.end());
 			auto lock = LockIf();
 			if(!mainGame->dInfo.isCatchingUp) {
 				for(auto& pcard : cards)

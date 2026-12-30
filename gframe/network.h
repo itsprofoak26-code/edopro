@@ -45,6 +45,7 @@ struct HostInfo {
 	uint8_t no_check_deck_content;
 	uint8_t no_shuffle_deck;
 	uint8_t team_count; // team play: 3 or 4 teams of team1 duelists each; anything else is a two-team room
+	uint8_t undo_ask; // team play: 1 = an undo needs a yes from every opposing team, 0 = it happens at once
 	uint32_t start_lp;
 	uint8_t start_hand;
 	uint8_t draw_count;

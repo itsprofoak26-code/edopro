@@ -90,6 +90,7 @@ public:
 	std::vector<TeamUndoPoint> team_undo_points;
 	uint8_t team_turn_player{ 0 };
 	int8_t team_undo_pending{ -1 };                  // team that asked for an undo
+	uint8_t team_undo_actor{ 0xff };                 // the duelist who asked
 	uint8_t team_undo_accepted{ 0 };                 // opposing teams that agreed (one bit each)
 
 	// ---- Three and four teams. Teams are counted from 0 in turn order here; the engine's messages and
@@ -127,7 +128,8 @@ public:
 	void ResendToOthers(uint8_t team);
 	void TeamNewCard(OCG_NewCardInfo info);
 	void TeamRebuildTo(size_t responses);
-	void TeamResync();
+	void TeamResync(uint8_t team, uint8_t actor);
+	void TeamUndoNow(uint8_t team, uint8_t actor);
 	void TeamSendToAll(void* buffer, size_t len);
 	void RefreshGrave(uint8_t player, uint32_t flag = 0x381fff);
 	void RefreshExtra(uint8_t player, uint32_t flag = 0x381fff);

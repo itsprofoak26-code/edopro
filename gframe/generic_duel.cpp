@@ -2359,8 +2359,13 @@ void GenericDuel::TeamUndo(DuelPlayer* dp, uint8_t kind) {
 			NetServer::SendBufferToPlayer(dp, STOC_GAME_MSG, nothing, sizeof(nothing));
 			return;
 		}
+		if(!host_info.undo_ask) {
+			TeamUndoNow(team, actor);
+			return;
+		}
 		team_undo_pending = static_cast<int8_t>(team);
 		team_undo_accepted = 0;
+		team_undo_actor = actor;
 		// Freeze the requesting team until the opponents decide
 		if(team_takeover_timer)
 			event_del(team_takeover_timer);
@@ -2405,10 +2410,21 @@ void GenericDuel::TeamUndo(DuelPlayer* dp, uint8_t kind) {
 		SendTeamPrompt(requester, team_last_prompt);
 		return;
 	}
+	TeamUndoNow(requester, team_undo_actor);
+}
+void GenericDuel::TeamUndoNow(uint8_t team, uint8_t actor) {
 	const auto point = team_undo_points.back().response;
 	team_undo_points.pop_back();
 	TeamRebuildTo(point);
-	TeamResync();
+	TeamResync(team, actor);
+	// Taking back the action that defeated a team brings it back, but its players may have left since
+	if(!IsMulti())
+		return;
+	for(uint8_t i = 0; i < team_count && pduel; ++i) {
+		const auto& members = TeamOf(i);
+		if(std::none_of(members.begin(), members.end(), [](const auto& dueler) { return dueler.player && dueler.player->bev; }))
+			SurrenderTeam(i, 4);
+	}
 }
 // A team gave up while an undo was being decided: the undo is off
 void GenericDuel::CancelUndo() {
@@ -2495,7 +2511,7 @@ void GenericDuel::TeamRebuildTo(size_t responses) {
 }
 // After a rebuild: every client clears its field and catches up on the rewound duel from its own
 // seat, then gets its private cards and the open prompt again
-void GenericDuel::TeamResync() {
+void GenericDuel::TeamResync(uint8_t team, uint8_t actor) {
 	uint8_t reset[4] = { MSG_TEAM_UNDO, TEAM_UNDO_RESET, 0, 0 };
 	TeamSendToAll(reset, sizeof(reset));
 	auto catchup = [this](DuelPlayer* p, uint8_t seat) {
@@ -2522,6 +2538,8 @@ void GenericDuel::TeamResync() {
 	for(uint8_t t = 0; t < team_count; ++t)
 		RefreshHand(t);
 	RefreshTeamPiles();
+	uint8_t done[4] = { MSG_TEAM_UNDO, TEAM_UNDO_DONE, team, actor };
+	TeamSendToAll(done, sizeof(done));
 	if(team_last_prompt_team >= 0)
 		SendTeamPrompt(static_cast<uint8_t>(team_last_prompt_team), team_last_prompt);
 }

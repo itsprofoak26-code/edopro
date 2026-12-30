@@ -231,6 +231,7 @@ struct host_creation_panel_elements {
 	irr::gui::IGUIComboBox* cbHostLFList;
 	// How teammates play: see HOST_MODE_*
 	irr::gui::IGUIComboBox* cbHostMode;
+	irr::gui::IGUICheckBox* chkUndoAsk;
 	enum HostMode : int { HOST_MODE_TEAM_PLAY, HOST_MODE_THREE_WAY, HOST_MODE_FOUR_WAY, HOST_MODE_TAG, HOST_MODE_RELAY };
 	static constexpr bool IsMultiMode(int mode) { return mode == HOST_MODE_THREE_WAY || mode == HOST_MODE_FOUR_WAY; }
 	irr::gui::IGUIButton* btnHandView; // team play: cycles my hand / partner hand / both

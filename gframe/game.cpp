@@ -1226,6 +1226,8 @@ void Game::PopulateGameHostWindows() {
 		defaultStrings.emplace_back(env->addStaticText(gDataManager->GetSysString(1231).data(), Scale(20, 250, 320, 270), false, false, tDuelSettings), 1231);
 		ebStartLP = env->addEditBox(WStr(gGameConfig->startLP), Scale(140, 245, 220, 270), true, tDuelSettings, EDITBOX_NUMERIC);
 		ebStartLP->setTextAlignment(irr::gui::EGUIA_CENTER, irr::gui::EGUIA_CENTER);
+		chkUndoAsk = env->addCheckBox(gGameConfig->teamplayUndoAsk, Scale(230, 247, 375, 267), tDuelSettings, -1, L"Undo: ask opponents");
+		chkUndoAsk->setToolTipText(L"Team Play. Off: the Undo button takes back a team's last action at once.\nOn: every opposing team has to agree first.");
 		defaultStrings.emplace_back(env->addStaticText(gDataManager->GetSysString(1232).data(), Scale(20, 280, 320, 300), false, false, tDuelSettings), 1232);
 		ebStartHand = env->addEditBox(WStr(gGameConfig->startHand), Scale(140, 275, 220, 300), true, tDuelSettings, EDITBOX_NUMERIC);
 		ebStartHand->setTextAlignment(irr::gui::EGUIA_CENTER, irr::gui::EGUIA_CENTER);
@@ -2603,6 +2605,7 @@ void Game::SaveConfig() {
 	gGameConfig->noCheckDeckContent = chkNoCheckDeckContent->isChecked();
 	gGameConfig->noCheckDeckSize = chkNoCheckDeckSize->isChecked();
 	gGameConfig->noShuffleDeck = chkNoShuffleDeck->isChecked();
+	gGameConfig->teamplayUndoAsk = chkUndoAsk->isChecked();
 	gGameConfig->botThrowRock = gBot.chkThrowRock->isChecked();
 	gGameConfig->botMute = gBot.chkMute->isChecked();
 	auto lastServerIndex = serverChoice->getSelected();

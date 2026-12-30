@@ -1640,7 +1640,7 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
 				mcard = 0;
 			if(mcard == 0 && mplayer >= mainGame->Sides())
 				should_show_tip = false;
-			else if(mcard == hovered_card && mplayer == hovered_player) {
+			else if(mcard == hovered_card && mplayer == hovered_player && mplayer >= mainGame->Sides()) {
 				if(mainGame->stTip->isVisible()) {
 					should_show_tip = true;
 					irr::core::recti tpos = mainGame->stTip->getRelativePosition();
@@ -1724,7 +1724,7 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
 				}
 				hovered_card = mcard;
 			}
-			if(mplayer != hovered_player) {
+			if(mplayer != hovered_player || mplayer < mainGame->Sides()) {
 				if(mplayer < mainGame->Sides()) {
 					std::wstring player_name;
 					auto& self = mainGame->dInfo.isTeam1 ? mainGame->dInfo.selfnames : mainGame->dInfo.opponames;
@@ -1733,17 +1733,19 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
 						player_name = mainGame->SideName(mplayer);
 						if(mainGame->dInfo.battle_token[mplayer])
 							player_name.append(L"\nBattle Token: cannot be attacked directly");
-						player_name.append(L"\nClick: show only this field, or every field again");
 					} else if (mplayer == 0)
 						player_name = self[mainGame->dInfo.current_player[mplayer]];
 					else
 						player_name = oppo[mainGame->dInfo.current_player[mplayer]];
-					for(const auto& hint : player_desc_hints[mplayer]) {
-						player_name.append(epro::format(L"\n*{}", gDataManager->GetDesc(hint.first, mainGame->dInfo.compat_mode)));
-					}
+					player_name.append(SideInfoText(mplayer));
+					if(mainGame->dInfo.IsMulti())
+						player_name.append(L"\nClick: show only this field, or every field again");
 					should_show_tip = true;
 					auto dtip = mainGame->textFont->getDimensionustring(player_name) + mainGame->Scale(irr::core::dimension2d<uint32_t>(10, 10));
-					mainGame->stTip->setRelativePosition(irr::core::recti(mousepos.X - mainGame->Scale(10) - dtip.Width, mousepos.Y + mainGame->Scale(10), mousepos.X - mainGame->Scale(10), mousepos.Y + mainGame->Scale(10) + dtip.Height));
+					const auto left = std::max(0, mousepos.X - mainGame->Scale(10) - static_cast<irr::s32>(dtip.Width));
+					const auto below = mousepos.Y + mainGame->Scale(10);
+					const auto top = std::max(0, std::min(below, static_cast<irr::s32>(mainGame->window_size.Height) - static_cast<irr::s32>(dtip.Height)));
+					mainGame->stTip->setRelativePosition(irr::core::recti(left, top, left + dtip.Width, top + dtip.Height));
 					mainGame->stTip->setText(player_name.data());
 				}
 				hovered_player = mplayer;
