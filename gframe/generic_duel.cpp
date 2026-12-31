@@ -2415,7 +2415,11 @@ void GenericDuel::TeamUndo(DuelPlayer* dp, uint8_t kind) {
 void GenericDuel::TeamUndoNow(uint8_t team, uint8_t actor) {
 	const auto point = team_undo_points.back().response;
 	team_undo_points.pop_back();
+	// The clocks go on: the rebuilt duel starts its turns again, which would give everyone the full time
+	uint16_t clocks[sizeof(time_limit) / sizeof(*time_limit)];
+	std::copy(std::begin(time_limit), std::end(time_limit), std::begin(clocks));
 	TeamRebuildTo(point);
+	std::copy(std::begin(clocks), std::end(clocks), std::begin(time_limit));
 	TeamResync(team, actor);
 	// Taking back the action that defeated a team brings it back, but its players may have left since
 	if(!IsMulti())
@@ -2537,6 +2541,9 @@ void GenericDuel::TeamResync(uint8_t team, uint8_t actor) {
 		RefreshSzone(t);
 	for(uint8_t t = 0; t < team_count; ++t)
 		RefreshHand(t);
+	// The catch-up hides face-down banished cards from everyone: their own team may look at them
+	for(uint8_t t = 0; t < team_count; ++t)
+		RefreshLocation(t, 0x381fff, LOCATION_REMOVED);
 	RefreshTeamPiles();
 	uint8_t done[4] = { MSG_TEAM_UNDO, TEAM_UNDO_DONE, team, actor };
 	TeamSendToAll(done, sizeof(done));
@@ -2660,15 +2667,19 @@ void GenericDuel::GenericTimer([[maybe_unused]] evutil_socket_t fd, [[maybe_unus
 	GenericDuel* sd = static_cast<GenericDuel*>(arg);
 	if(sd->IsMulti()) {
 		const auto team = sd->team_prompt_open;
-		if(!sd->pduel || !sd->host_info.time_limit || team < 0 || sd->IsAutoTeam(team) || sd->team_undo_pending >= 0)
-			return;
+		if(!sd->pduel || !sd->host_info.time_limit || team < 0 || sd->IsAutoTeam(team))
+			return; // it also runs while the opponents decide about an undo
 		if(sd->grace_period >= 0)
 			sd->grace_period--;
 		else if(sd->time_limit[team] == 0 || --sd->time_limit[team] == 0)
 			sd->SurrenderTeam(static_cast<uint8_t>(team), 3);
 		return;
 	}
-	if(sd->last_response < 2 && sd->cur_player[sd->last_response]->state == CTOS_RESPONSE) {
+	// Team play: the team's clock runs while its prompt is open, whoever of the team was asked
+	const bool waiting = sd->last_response < 2 && (sd->team_play
+		? sd->pduel && sd->host_info.time_limit && sd->team_prompt_open == sd->last_response && !sd->IsAutoTeam(sd->team_prompt_open)
+		: sd->cur_player[sd->last_response]->state == CTOS_RESPONSE);
+	if(waiting) {
 		if(sd->grace_period >= 0) {
 			sd->grace_period--;
 			return;

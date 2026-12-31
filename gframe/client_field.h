@@ -69,6 +69,11 @@ public:
 	void RemoveTeam(uint8_t side);
 	// Drop every reference to a card that is about to be deleted
 	void ForgetCard(ClientCard* pcard);
+	// Close the pile being looked through: always, or only if this card is in it
+	void CloseCardDisplay();
+	void CloseCardDisplayWith(const ClientCard* pcard);
+	// Delete the temporary cards of a prompt; its window may still be fading out with them
+	void DeleteLimboCards();
 	// Answer to a zone prompt: { team, location, sequence } for every zone in the mask
 	static std::vector<uint8_t> ZoneAnswer(uint64_t zones);
 	uint32_t select_min;

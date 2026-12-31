@@ -1,3 +1,4 @@
+#include <algorithm>
 #include "utils.h"
 #include "game_config.h"
 #include <IGUIWindow.h>
@@ -49,7 +50,33 @@ ClientField::ClientField() {
 	}
 }
 
+void ClientField::CloseCardDisplay() {
+	display_cards.clear();
+	if(mainGame->wCardDisplay->isVisible()) {
+		mainGame->HideElement(mainGame->wCardDisplay);
+		mainGame->stCardListTip->setVisible(false);
+	}
+}
+void ClientField::CloseCardDisplayWith(const ClientCard* pcard) {
+	if(std::find(display_cards.begin(), display_cards.end(), pcard) != display_cards.end())
+		CloseCardDisplay();
+}
+void ClientField::DeleteLimboCards() {
+	for(auto* pcard : limbo_temp) {
+		selectable_cards.erase(std::remove(selectable_cards.begin(), selectable_cards.end(), pcard), selectable_cards.end());
+		delete pcard;
+	}
+	limbo_temp.clear();
+}
 void ClientField::Clear() {
+	// Every list a window may still show, while it is open or fading out
+	CloseCardDisplay();
+	selectable_cards.clear();
+	selected_cards.clear();
+	must_select_cards.clear();
+	selectsum_cards.clear();
+	selectsum_all.clear();
+	conti_cards.clear();
 	auto ClearVector = [](auto& vec) {
 		for(auto& pcard : vec)
 			delete pcard;
@@ -81,6 +108,8 @@ void ClientField::Clear() {
 		for(auto& locks : team)
 			locks.clear();
 	chains.clear();
+	current_chain.chain_card = nullptr;
+	current_chain.target.clear();
 	activatable_cards.clear();
 	queued_panel_confirm_cards.clear();
 	summonable_cards.clear();
@@ -94,6 +123,9 @@ void ClientField::Clear() {
 	panel = 0;
 	hovered_card = 0;
 	clicked_card = 0;
+	command_card = nullptr;
+	attacker = nullptr;
+	attack_target = nullptr;
 	highlighting_card = 0;
 	hovered_controler = 0;
 	hovered_location = 0;
@@ -156,6 +188,7 @@ void ClientField::ForgetCard(ClientCard* pcard) {
 		if(*pointer == pcard)
 			*pointer = nullptr;
 	}
+	CloseCardDisplayWith(pcard);
 	pcard->ClearTarget();
 	if(pcard->equipTarget)
 		pcard->equipTarget->equipped.erase(pcard);

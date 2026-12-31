@@ -58,6 +58,10 @@ namespace ygo {
 
 std::string showing_repo = "";
 
+// The mouse can still be over a card window that is fading out, after its cards are gone
+static ClientCard* CardInList(const std::vector<ClientCard*>& cards, size_t index) {
+	return index < cards.size() ? cards[index] : nullptr;
+}
 bool ClientField::OnEvent(const irr::SEvent& event) {
 	bool stopPropagation = false;
 	if(OnCommonEvent(event, stopPropagation))
@@ -975,6 +979,8 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
 			}
 			case SCROLL_CARD_SELECT: {
 				int pos = mainGame->scrCardList->getPos() / 10;
+				if(selectable_cards.size() < static_cast<size_t>(pos) + 5)
+					break; // the window is closing
 				for(int i = 0; i < 5; ++i) {
 					auto& curcard = selectable_cards[i + pos];
 					auto& curstring = mainGame->stCardPos[i];
@@ -1039,6 +1045,8 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
 			}
 			case SCROLL_CARD_DISPLAY: {
 				int pos = mainGame->scrDisplayList->getPos() / 10;
+				if(display_cards.size() < static_cast<size_t>(pos) + 5)
+					break; // the window is closing
 				for(int i = 0; i < 5; ++i) {
 					auto& curcard = display_cards[i + pos];
 					auto& curstring = mainGame->stDisplayPos[i];
@@ -1110,7 +1118,7 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
 		case irr::gui::EGET_ELEMENT_HOVERED: {
 			if(id >= BUTTON_CARD_0 && id <= BUTTON_CARD_4) {
 				int pos = mainGame->scrCardList->getPos() / 10;
-				ClientCard* mcard = selectable_cards[id - BUTTON_CARD_0 + pos];
+				ClientCard* mcard = CardInList(selectable_cards, id - BUTTON_CARD_0 + pos);
 				if(mcard) {
 					SetShowMark(mcard, true);
 					ShowCardInfoInList(mcard, mainGame->btnCardSelect[id - BUTTON_CARD_0], mainGame->wCardSelect);
@@ -1126,7 +1134,7 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
 			}
 			if(id >= BUTTON_DISPLAY_0 && id <= BUTTON_DISPLAY_4) {
 				int pos = mainGame->scrDisplayList->getPos() / 10;
-				ClientCard* mcard = display_cards[id - BUTTON_DISPLAY_0 + pos];
+				ClientCard* mcard = CardInList(display_cards, id - BUTTON_DISPLAY_0 + pos);
 				if(mcard) {
 					SetShowMark(mcard, true);
 					ShowCardInfoInList(mcard, mainGame->btnCardDisplay[id - BUTTON_DISPLAY_0], mainGame->wCardDisplay);
@@ -1149,14 +1157,14 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
 			if(mainGame->stCardListTip->isVisible()) {
 				if(id >= BUTTON_CARD_0 && id <= BUTTON_CARD_4) {
 					int pos = mainGame->scrCardList->getPos() / 10;
-					ClientCard* mcard = selectable_cards[id - BUTTON_CARD_0 + pos];
+					ClientCard* mcard = CardInList(selectable_cards, id - BUTTON_CARD_0 + pos);
 					if(mcard)
 						SetShowMark(mcard, false);
 					mainGame->stCardListTip->setVisible(false);
 				}
 				if(id >= BUTTON_DISPLAY_0 && id <= BUTTON_DISPLAY_4) {
 					int pos = mainGame->scrDisplayList->getPos() / 10;
-					ClientCard* mcard = display_cards[id - BUTTON_DISPLAY_0 + pos];
+					ClientCard* mcard = CardInList(display_cards, id - BUTTON_DISPLAY_0 + pos);
 					if(mcard)
 						SetShowMark(mcard, false);
 					mainGame->stCardListTip->setVisible(false);

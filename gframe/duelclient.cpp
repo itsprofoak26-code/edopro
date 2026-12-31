@@ -1846,6 +1846,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
 				}
 				if(pcard == mainGame->dField.hovered_card)
 					mainGame->dField.hovered_card = nullptr;
+				mainGame->dField.CloseCardDisplayWith(pcard);
 				delete pcard;
 				pcard = nullptr;
 			}
@@ -3409,6 +3410,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
 				mainGame->dField.RemoveCard(previous.controler, previous.location, previous.sequence);
 			if(!mainGame->dInfo.isCatchingUp && pcard == mainGame->dField.hovered_card)
 				mainGame->dField.hovered_card = nullptr;
+			mainGame->dField.CloseCardDisplayWith(pcard);
 			delete pcard;
 		} else {
 			if (!(previous.location & LOCATION_OVERLAY) && !(current.location & LOCATION_OVERLAY)) {
@@ -4484,8 +4486,10 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
 		const auto topcode = BufferIO::Read<uint32_t>(pbuf);
 		auto MatchPile = [player,&pcount](auto& pile, uint32_t count, uint8_t location) {
 			if(pile.size() > count) {
-				for(auto cit = pile.begin() + count; cit != pile.end(); cit++)
+				for(auto cit = pile.begin() + count; cit != pile.end(); cit++) {
+					mainGame->dField.CloseCardDisplayWith(*cit);
 					delete *cit;
+				}
 				pile.resize(count);
 			} else {
 				while(pile.size() < count) {
@@ -4741,9 +4745,7 @@ void DuelClient::ClearPromptUI() {
 	case MSG_SELECT_IDLECMD: {
 		// Before deleting the temporary cards: they are in the lists this walks
 		mainGame->dField.ClearCommandFlag();
-		for(auto& pcard : mainGame->dField.limbo_temp)
-			delete pcard;
-		mainGame->dField.limbo_temp.clear();
+		mainGame->dField.DeleteLimboCards();
 		if(mainGame->VerticalPhaseButtons()) {
 			mainGame->btnBP->setEnabled(false);
 			mainGame->btnM2->setEnabled(false);
@@ -4768,9 +4770,7 @@ void DuelClient::ClearPromptUI() {
 			mainGame->dField.ClearChainSelect();
 		else if(msg != MSG_CONFIRM_CARDS)
 			mainGame->dField.ClearSelect();
-		for(auto& pcard : mainGame->dField.limbo_temp)
-			delete pcard;
-		mainGame->dField.limbo_temp.clear();
+		mainGame->dField.DeleteLimboCards();
 		break;
 	}
 	case MSG_SELECT_TRIBUTE:
