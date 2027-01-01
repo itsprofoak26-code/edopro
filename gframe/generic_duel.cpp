@@ -1700,7 +1700,11 @@ uint8_t GenericDuel::TeamActionStarter(DuelPlayer* dp, const uint8_t* data, uint
 	int32_t chain_pick = -1;
 	if(answered == MSG_SELECT_CHAIN && len >= sizeof(chain_pick))
 		std::memcpy(&chain_pick, data, sizeof(chain_pick));
-	if(answered != MSG_SELECT_IDLECMD && answered != MSG_SELECT_BATTLECMD && !(answered == MSG_SELECT_CHAIN && chain_pick >= 0))
+	// "Use this effect?" starts a chain link too, unless an effect asks it while it resolves
+	int32_t yes = 0;
+	if(answered == MSG_SELECT_EFFECTYN && !team_active_link && len >= sizeof(yes))
+		std::memcpy(&yes, data, sizeof(yes));
+	if(answered != MSG_SELECT_IDLECMD && answered != MSG_SELECT_BATTLECMD && !(answered == MSG_SELECT_CHAIN && chain_pick >= 0) && !yes)
 		return 0xff;
 	const uint8_t team = TeamOfPlayer(dp);
 	auto& members = TeamOf(team);
@@ -1937,6 +1941,13 @@ uint8_t GenericDuel::TeamPromptOwners(uint8_t team, const CoreUtils::Packet& pac
 			return 0;
 		std::memcpy(&count, d + 11, sizeof(count));
 		return holders(15, 23, count, false);
+	case MSG_SELECT_EFFECTYN:
+		// The same for a single card with an effect to use
+		if(!team_active_link) {
+			if(const auto mask = holders(1, 22, 1, false))
+				return mask;
+		}
+		break;
 	default:
 		break;
 	}
