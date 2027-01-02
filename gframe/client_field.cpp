@@ -1605,7 +1605,7 @@ std::wstring ClientField::SideInfoText(uint8_t side) const {
 	static constexpr const wchar_t* KINDS[] = { L"", L"Special Summons", L"Normal Summons", L"Setting monsters", L"Flip Summons", L"Setting Spells/Traps",
 		L"activating cards and effects", L"drawing", L"adding cards to the hand", L"banishing", L"attacks", L"Battle Phase", L"Main Phase 2",
 		L"Draw Phase", L"Main Phase 1", L"next turn", L"effect damage", L"battle damage", L"cards sent to the Graveyard", L"number of Special Summons",
-		L"hand size limit", L"Tributing", L"activating effects of some cards", L"card effects", L"gaining LP" };
+		L"hand size limit", L"Tributing", L"activating effects of some cards", L"card effects", L"gaining LP", L"direct attacks" };
 	std::set<std::wstring> lines;
 	std::wstring single;
 	for(uint8_t duelist = 0; duelist < 3; ++duelist)
