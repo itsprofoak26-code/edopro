@@ -2,6 +2,7 @@
 #include <functional>
 #include <limits>
 #include <random>
+#include <utility>
 #include "generic_duel.h"
 #include "netserver.h"
 #include "game.h"
@@ -816,6 +817,8 @@ void GenericDuel::BeginDuel() {
 	team_turn_player = 0;
 	std::fill(std::begin(team_is_out), std::end(team_is_out), false);
 	std::fill(std::begin(team_surrendered), std::end(team_surrendered), false);
+	team_auto_choices = 0;
+	team_auto_cancelled = false;
 	team_surrenders.clear();
 	if(host_info.no_shuffle_deck)
 		opt |= ((uint64_t)DUEL_PSEUDO_SHUFFLE);
@@ -1100,6 +1103,8 @@ void GenericDuel::SurrenderTeam(uint8_t team, uint8_t reason) {
 	if(!pduel || team >= team_count || team_surrendered[team] || team_is_out[team])
 		return;
 	team_surrendered[team] = true;
+	team_auto_choices = 0;
+	team_auto_cancelled = false;
 	int remaining = 0;
 	uint8_t winner = 0;
 	for(uint8_t i = 0; i < team_count; ++i) {
@@ -2106,6 +2111,11 @@ bool GenericDuel::AnswerForLeavingTeam(const CoreUtils::Packet& packet) {
 			put(i);
 	};
 	++d; // the team asked
+	// Cancelling can lead back to an earlier choice (the materials of a Fusion Summon: to the monster), so that
+	// is done once. If the choices still do not end, other cards are tried.
+	const uint32_t tries = team_auto_choices++;
+	const uint32_t shift = tries > 30 ? tries * 7 : 0;
+	auto cancels = [this](bool cancelable) { return cancelable && !std::exchange(team_auto_cancelled, true); };
 	switch(packet.message) {
 	case MSG_SELECT_EFFECTYN:
 	case MSG_SELECT_YESNO:
@@ -2116,12 +2126,17 @@ bool GenericDuel::AnswerForLeavingTeam(const CoreUtils::Packet& packet) {
 	case MSG_SELECT_CARD:
 	case MSG_SELECT_TRIBUTE: {
 		const bool cancelable = BufferIO::Read<uint8_t>(d) != 0;
-		const auto min = BufferIO::Read<uint32_t>(d);
-		if(cancelable)
+		const auto min = std::max<uint32_t>(1, BufferIO::Read<uint32_t>(d));
+		if(cancels(cancelable))
 			put(int32_t{ -1 });
-		else if(packet.message == MSG_SELECT_CARD)
-			put_first(min);
-		else {
+		else if(packet.message == MSG_SELECT_CARD) {
+			BufferIO::Read<uint32_t>(d);
+			const auto count = BufferIO::Read<uint32_t>(d);
+			put(int32_t{ 0 });
+			put(min);
+			for(uint32_t i = 0; i < min; ++i)
+				put(count ? (i + shift) % count : 0u);
+		} else {
 			// Some monsters count as two Tributes: as many as it takes
 			BufferIO::Read<uint32_t>(d);
 			const auto count = BufferIO::Read<uint32_t>(d);
@@ -2137,11 +2152,14 @@ bool GenericDuel::AnswerForLeavingTeam(const CoreUtils::Packet& packet) {
 	case MSG_SELECT_UNSELECT_CARD: {
 		const bool finishable = BufferIO::Read<uint8_t>(d) != 0;
 		const bool cancelable = BufferIO::Read<uint8_t>(d) != 0;
-		if(finishable || cancelable)
+		if(finishable || cancels(cancelable))
 			put(int32_t{ -1 });
 		else {
+			BufferIO::Read<uint32_t>(d);
+			BufferIO::Read<uint32_t>(d);
+			const auto count = BufferIO::Read<uint32_t>(d); // after these come the chosen ones, to take back
 			put(int32_t{ 1 });
-			put(int32_t{ 0 });
+			put(count ? shift % count : 0u);
 		}
 		break;
 	}
@@ -2286,7 +2304,9 @@ void GenericDuel::SchedulePracticeAnswer() {
 	}
 	if(!practice_timer)
 		practice_timer = event_new(NetServer::GetEventBase(), -1, EV_TIMEOUT, PracticeTimer, this);
-	timeval delay{ 0, 300000 };
+	// Nobody is meant to watch the choices of a team that gave up
+	const bool leaving = team_prompt_open >= 0 && team_surrendered[team_prompt_open];
+	timeval delay{ 0, leaving ? 20000 : 300000 };
 	event_add(practice_timer, &delay);
 }
 void GenericDuel::PracticeTimer(evutil_socket_t, short, void* arg) {

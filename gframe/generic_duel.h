@@ -100,6 +100,8 @@ public:
 	uint8_t TeamOfLobby(uint8_t lobby_team) const { return static_cast<uint8_t>(std::find(team_order, team_order + team_count, lobby_team) - team_order); }
 	bool team_is_out[4]{};                           // eliminated
 	bool team_surrendered[4]{};                      // gave up or all left: taken out at the engine's next check
+	uint32_t team_auto_choices{ 0 };                 // made for a team that gave up, until it is taken out
+	bool team_auto_cancelled{ false };               // one of them was to cancel
 	struct TeamSurrenderPoint { size_t response; uint8_t team; };
 	std::vector<TeamSurrenderPoint> team_surrenders; // when they did, to rebuild the duel for an undo
 	std::list<DuelPlayer> team_gone;                 // stand-ins for duelists who left; their team plays on
